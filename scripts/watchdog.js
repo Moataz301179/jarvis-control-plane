@@ -111,7 +111,13 @@ async function main() {
   const lastAlertAt = Number(previous.lastAlertAt || 0);
   const now = Date.now();
   let alerted = false;
-  if (failing && (!wasFailing || now - lastAlertAt > ALERT_REPEAT_MS)) {
+  // Alert on a change of condition only: the first failure, a different set of
+  // failures, or recovery. Digits are normalised so a disk percentage drifting
+  // from 91% to 92% does not count as a new condition. The same failing check is
+  // never repeated on a timer.
+  const signature = failures.map((f) => f.replace(/\d+/g, '#')).sort().join(' | ');
+  const previousSignature = String(previous.signature || '');
+  if (failing && (!wasFailing || signature !== previousSignature)) {
     await alert(`JARVIS INCIDENT\n${failures.join('\n')}\n\nChecked ${new Date().toISOString()}`);
     alerted = true;
   }
@@ -125,6 +131,7 @@ async function main() {
     failures,
     alerted,
     lastAlertAt: alerted ? now : lastAlertAt,
+    signature: failing ? signature : '',
     checks: { health, services, disk, database, backup },
   });
   if (failing) process.exitCode = 2;

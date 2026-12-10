@@ -228,7 +228,7 @@ async function auditState() {
   }
   for (const run of runs.rows) await raiseAlert(`ops-run-${run.id}`, run.project_code || 'STUDIO', run.status === 'blocked' ? 'critical' : 'warning', `Agent run ${run.status}`, `${run.agent_id}: ${run.objective}`);
   if (!hv) {
-    await raiseAlert(`ops-hv-health-${new Date().toISOString().slice(0,13)}`, 'HV', 'critical', 'HotelsVendors health check failed', 'The public HotelsVendors health endpoint did not return HTTP 2xx.');
+    await raiseAlert(`ops-hv-health-${new Date().toISOString().slice(0,10)}`, 'HV', 'critical', 'HotelsVendors health check failed', 'The public HotelsVendors health endpoint did not return HTTP 2xx.');
     await recordIncident('HotelsVendors public health endpoint unavailable', { title: 'HotelsVendors health check failed', projectCode: 'HV', sourceType: 'health', sourceId: 'hotelsvendors-public', evidence: { endpoint: config.hotelsVendorsHealthUrl } });
   }
 }

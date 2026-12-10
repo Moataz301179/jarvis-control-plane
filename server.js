@@ -17,6 +17,10 @@ import { createPlan } from './lib/planner.js';
 import { signalQueue } from './lib/redis.js';
 import { browserToolDefinitions, executeBrowserTool, openWebPage, searchWeb, closeBrowser } from './lib/browser-tools.js';
 import { clonePublicGitHubRepository, githubRepositoryToolDefinition, githubRuntimeStatus } from './lib/github-repos.js';
+import { runOsintLookup } from './lib/osint-tools.js';
+import { listMcpServers, listMcpTools, callMcpTool } from './lib/mcp-bridge.js';
+import { runShodanLookup, shodanStatus } from './lib/shodan-tools.js';
+import { resolveSkillFromGitHub } from './lib/skill-source.js';
 import { toolCatalog, AUTO_APPROVAL_TOOLS } from './lib/tools.js';
 import { runBackupVerification, backupState, runBackupIfDue } from './lib/backup.js';
 import { queueNotification, drainNotifications, notificationState } from './lib/notifications.js';
@@ -442,7 +446,13 @@ jarvisToolDefinitions.push({type:'function',function:{name:'facetime_call',descr
 jarvisToolDefinitions.push({type:'function',function:{name:'search_skills',description:'Search the skill catalog by task keywords. Returns matching skill slugs and descriptions. Use this when a task matches a known playbook.',parameters:{type:'object',properties:{query:{type:'string'}},required:['query']}}});
 jarvisToolDefinitions.push({type:'function',function:{name:'use_skill',description:'Load the full instructions for a skill by slug before performing a matching task. Follow the instructions and use the available tools.',parameters:{type:'object',properties:{slug:{type:'string'}},required:['slug']}}});
 jarvisToolDefinitions.push({type:'function',function:{name:'list_skills',description:'List enabled skills, optionally filtered by category or text.',parameters:{type:'object',properties:{query:{type:'string'},category:{type:'string'}}}}});
-jarvisToolDefinitions.push({type:'function',function:{name:'linux_tool',description:'Run an allowlisted Linux reconnaissance tool on the VPS (nmap, dig, whois, traceroute, curl) against an authorized target. Targets must be private/loopback or listed in the security scope file.',parameters:{type:'object',properties:{tool:{type:'string',enum:['nmap','dig','whois','traceroute','curl']},target:{type:'string'},options:{type:'array',items:{type:'string'}}},required:['tool','target']}}});
+
+jarvisToolDefinitions.push({type:'function',function:{name:'osint_lookup',description:'Run the local OSINT lookups. kind=username checks which public sites a handle is registered on (maigret). kind=email checks whether an address is registered on common services (holehe). Both run on the VPS, need no API keys and take up to three minutes.',parameters:{type:'object',properties:{kind:{type:'string',enum:['username','email']},value:{type:'string',description:'The handle or email address to look up'}},required:['kind','value']}}});
+jarvisToolDefinitions.push({type:'function',function:{name:'install_github_skill',description:'Install a skill into the JARVIS skill library directly from a public GitHub repository. Fetches the SKILL.md at a pinned commit, validates it and makes it loadable by search_skills and use_skill. Use when the owner asks for a skill from GitHub.',parameters:{type:'object',properties:{repo:{type:'string',description:'owner/repository or a github.com URL'},path:{type:'string',description:'Path to the SKILL.md inside the repository, e.g. skills/foo/SKILL.md'},ref:{type:'string',description:'Branch, tag or commit to install from. Defaults to the repository default branch.'},category:{type:'string'}},required:['repo','path']}}});jarvisToolDefinitions.push({type:'function',function:{name:'linux_tool',description:'Run an allowlisted Linux reconnaissance tool on the VPS (nmap, dig, whois, traceroute, curl) against an authorized target. Targets must be private/loopback or listed in the security scope file.',parameters:{type:'object',properties:{tool:{type:'string',enum:['nmap','dig','whois','traceroute','curl']},target:{type:'string'},options:{type:'array',items:{type:'string'}}},required:['tool','target']}}});
+jarvisToolDefinitions.push({type:'function',function:{name:'mcp_servers',description:'List the MCP servers registered in JARVIS and what each one is for. An MCP server is a separate process that speaks the Model Context Protocol; JARVIS starts it on demand. Use mcp_tools to see the tools one server offers.',parameters:{type:'object',properties:{}}}});
+jarvisToolDefinitions.push({type:'function',function:{name:'mcp_tools',description:'List the tools an MCP server exposes, with a one-line description of each. Starts the server, reads its tool list and stops it again.',parameters:{type:'object',properties:{server:{type:'string',description:'MCP server name from mcp_servers'}},required:['server']}}});
+jarvisToolDefinitions.push({type:'function',function:{name:'mcp_call',description:'Call one tool on a registered MCP server and return its real output. Security scans and other long jobs can run for minutes: pass timeout_ms when a call needs longer than the server default. Every call is audited.',parameters:{type:'object',properties:{server:{type:'string',description:'MCP server name from mcp_servers'},tool:{type:'string',description:'Tool name from mcp_tools'},arguments:{type:'object',description:'Arguments object exactly as that MCP tool defines them'},timeout_ms:{type:'integer',description:'Optional timeout in milliseconds, up to 600000'}},required:['server','tool']}}});
+jarvisToolDefinitions.push({type:'function',function:{name:'shodan_lookup',description:'Query Shodan for internet-exposed hosts. kind=ip returns the open ports, hostnames, tags and known CVEs for an address; kind=search runs a Shodan search query (needs the API key); kind=dns resolves hostnames (needs the API key). Without a key it answers ip lookups through Shodan\'s keyless endpoint.',parameters:{type:'object',properties:{kind:{type:'string',enum:['ip','search','dns'],description:'Lookup type, defaults to ip'},value:{type:'string',description:'An IP address, a Shodan search query, or comma-separated hostnames'}},required:['value']}}});
 
 function error(res, err) {
   if (res.headersSent || res.writableEnded) {
@@ -1109,7 +1119,7 @@ async function transcribeJarvisAudioLocally(buffer, contentType = 'audio/webm', 
   const mime = String(contentType || 'audio/webm').split(';')[0].trim().toLowerCase();
   const extension = mime.includes('mp4') || mime.includes('m4a') ? 'm4a' : mime.includes('ogg') ? 'ogg' : mime.includes('mpeg') || mime.includes('mp3') ? 'mp3' : mime.includes('wav') ? 'wav' : 'webm';
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'jarvis-stt-'));
-  const input = path.join(directory, `microphone.${extension}`);
+  const input = path.join(directory, `microphone-source.${extension}`);
   const wav = path.join(directory, 'microphone.wav');
   const output = path.join(directory, 'transcript');
   const language = /^[a-z]{2}$/i.test(String(requestedLanguage||'')) ? String(requestedLanguage).slice(0,2).toLowerCase() : 'auto';
@@ -1277,7 +1287,7 @@ async function seedSkills() {
     const result = await query(
       `INSERT INTO jarvis_skills (slug,name,description,category,instructions,source,enabled)
        VALUES ($1,$2,$3,$4,$5,$6,true) ON CONFLICT (slug) DO NOTHING`,
-      [String(skill.slug).slice(0,120), String(skill.name).slice(0,160), String(skill.description||'').slice(0,1000), String(skill.category||'general').slice(0,60), String(skill.instructions||'').slice(0,20000), String(skill.source||'jarvis').slice(0,120)],
+      [String(skill.slug).slice(0,120), String(skill.name).slice(0,160), String(skill.description||'').slice(0,1000), String(skill.category||'general').slice(0,60), String(skill.instructions||'').slice(0,60000), String(skill.source||'jarvis').slice(0,120)],
     );
     if (result.rowCount) added += 1;
   }
@@ -1323,15 +1333,42 @@ async function getSkillBySlug(slug) {
   return row;
 }
 
+async function installSkillFromGitHub(body, actor = 'owner') {
+  const resolved = await resolveSkillFromGitHub({ repo: body.repo, path: body.path, ref: body.ref });
+  const category = String(body.category || resolved.category || 'general').slice(0, 60);
+  const source = `github:${resolved.repository}@${resolved.commit.slice(0, 12)}`;
+  const slugBase = String(resolved.name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || `skill-${Date.now()}`;
+  const existing = (await query('SELECT id,slug FROM jarvis_skills WHERE source LIKE $1', [`github:${resolved.repository}@%`])).rows;
+  const clash = (await query('SELECT id,source FROM jarvis_skills WHERE slug=$1', [slugBase])).rows[0];
+  if (clash && !String(clash.source || '').startsWith(`github:${resolved.repository}@`)) {
+    throw Object.assign(new Error(`A skill with the slug ${slugBase} already exists from ${clash.source}`), { statusCode: 409 });
+  }
+  const row = await query(
+    `INSERT INTO jarvis_skills (slug,name,description,category,instructions,source,enabled)
+     VALUES ($1,$2,$3,$4,$5,$6,true)
+     ON CONFLICT (slug) DO UPDATE SET name=EXCLUDED.name, description=EXCLUDED.description, category=EXCLUDED.category,
+       instructions=EXCLUDED.instructions, source=EXCLUDED.source, enabled=true, updated_at=now()
+     RETURNING id,slug,name,description,category,source,enabled,updated_at`,
+    [slugBase, String(resolved.name).slice(0, 160), String(resolved.description || '').slice(0, 1000), category, String(resolved.instructions).slice(0, 60000), source],
+  );
+  const superseded = existing.filter((item) => item.slug !== slugBase);
+  for (const item of superseded) {
+    await query('UPDATE jarvis_skills SET enabled=false, updated_at=now() WHERE id=$1', [item.id]);
+  }
+  await query('INSERT INTO audit_events (actor,action,entity_type,entity_id,detail) VALUES ($1,$2,$3,$4,$5)',
+    [actor, 'skill.installed_from_github', 'jarvis_skill', row.rows[0].id, { repository: resolved.repository, path: resolved.path, commit: resolved.commit, sha256: resolved.sha256, raw_url: resolved.raw_url, license: resolved.license }]);
+  return { ...row.rows[0], repository: resolved.repository, path: resolved.path, commit: resolved.commit, commit_date: resolved.commit_date, sha256: resolved.sha256, raw_url: resolved.raw_url, license: resolved.license, superseded: superseded.map((item) => item.slug) };
+}
+
 async function createSkill(body, actor = 'owner') {
   const name = String(body.name || '').trim().slice(0, 160);
-  const instructions = String(body.instructions || '').trim().slice(0, 20000);
+  const instructions = String(body.instructions || '').trim().slice(0, 60000);
   if (!name || !instructions) throw Object.assign(new Error('Skill name and instructions are required'), { statusCode: 400 });
   const slug = String(body.slug || name).toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,80) || `skill-${Date.now()}`;
   const result = await query(
     `INSERT INTO jarvis_skills (slug,name,description,category,instructions,source,enabled)
-     VALUES ($1,$2,$3,$4,$5,'owner',true) RETURNING id,slug,name,description,category,source,enabled,updated_at`,
-    [slug, name, String(body.description||'').slice(0,1000), String(body.category||'general').slice(0,60), instructions],
+     VALUES ($1,$2,$3,$4,$5,$6,true) RETURNING id,slug,name,description,category,source,enabled,updated_at`,
+    [slug, name, String(body.description||'').slice(0,1000), String(body.category||'general').slice(0,60), instructions, String(body.source||'owner').slice(0,120)],
   );
   await query('INSERT INTO audit_events (actor,action,entity_type,entity_id,detail) VALUES ($1,$2,$3,$4,$5)', [actor,'skill.created','jarvis_skill',result.rows[0].id,{slug,name}]);
   return result.rows[0];
@@ -1342,7 +1379,7 @@ async function updateSkill(id, body) {
   if (!row) throw Object.assign(new Error('Skill not found'), { statusCode: 404 });
   const enabled = body.enabled === undefined ? row.enabled : body.enabled === true;
   const description = body.description === undefined ? row.description : String(body.description).slice(0,1000);
-  const instructions = body.instructions === undefined ? row.instructions : String(body.instructions).slice(0,20000);
+  const instructions = body.instructions === undefined ? row.instructions : String(body.instructions).slice(0,60000);
   const name = body.name === undefined ? row.name : String(body.name).slice(0,160);
   const result = await query('UPDATE jarvis_skills SET enabled=$2,description=$3,instructions=$4,name=$5,updated_at=now() WHERE id=$1 RETURNING id,slug,name,description,category,source,enabled,updated_at',[row.id,enabled,description,instructions,name]);
   return result.rows[0];
@@ -1351,7 +1388,7 @@ async function updateSkill(id, body) {
 async function deleteSkill(id) {
   const row = (await query('SELECT id,slug,source FROM jarvis_skills WHERE id=$1',[String(id||'')])).rows[0];
   if (!row) throw Object.assign(new Error('Skill not found'), { statusCode: 404 });
-  if (row.source !== 'owner') throw Object.assign(new Error('Only owner-created skills can be deleted; disable built-in skills instead'), { statusCode: 400 });
+  if (row.source !== 'owner' && !String(row.source || '').startsWith('github:')) throw Object.assign(new Error('Only owner-created or GitHub-installed skills can be deleted; disable built-in skills instead'), { statusCode: 400 });
   await query('DELETE FROM jarvis_skills WHERE id=$1',[row.id]);
   return { deleted: row.slug };
 }
@@ -1908,6 +1945,14 @@ async function executeJarvisTool(name, input = {}) {
     try { return { ok: true, tool: name, duration_ms: Date.now() - started, result: await listSkills(input.query || '', input.category || '') }; }
     catch (error) { return { ok: false, tool: name, duration_ms: Date.now() - started, error: error.message }; }
   }
+  if (name === 'install_github_skill') {
+    const started = Date.now();
+    try {
+      const skill = await installSkillFromGitHub({ repo: input.repo, path: input.path, ref: input.ref, category: input.category }, 'jarvis');
+      await recordTrace('skill.installed', { entityType: 'jarvis_skill', entityId: skill.slug, detail: { repository: skill.source, commit: skill.commit } });
+      return { ok: true, tool: name, duration_ms: Date.now() - started, result: skill };
+    } catch (error) { return { ok: false, tool: name, duration_ms: Date.now() - started, error: error.message }; }
+  }
   if (name === 'linux_tool') {
     const started = Date.now();
     try {
@@ -1916,6 +1961,42 @@ async function executeJarvisTool(name, input = {}) {
     } catch (error) {
       return { ok: false, tool: name, duration_ms: Date.now() - started, error: error.message };
     }
+  }
+  if (name === 'osint_lookup') {
+    const started = Date.now();
+    try {
+      const result = await runOsintLookup({ kind: input.kind, value: input.value }, 'jarvis');
+      return { ok: result.exit_code === 0, tool: name, duration_ms: Date.now() - started, result };
+    } catch (error) {
+      return { ok: false, tool: name, duration_ms: Date.now() - started, error: error.message };
+    }
+  }
+  if (name === 'mcp_servers') {
+    const started = Date.now();
+    try { return { ok: true, tool: name, duration_ms: Date.now() - started, result: { servers: await listMcpServers() } }; }
+    catch (error) { return { ok: false, tool: name, duration_ms: Date.now() - started, error: error.message }; }
+  }
+  if (name === 'mcp_tools') {
+    const started = Date.now();
+    try { return { ok: true, tool: name, duration_ms: Date.now() - started, result: await listMcpTools(input.server) }; }
+    catch (error) { return { ok: false, tool: name, duration_ms: Date.now() - started, error: error.message }; }
+  }
+  if (name === 'mcp_call') {
+    const started = Date.now();
+    try {
+      const result = await callMcpTool({ server: input.server, tool: input.tool, arguments: input.arguments, timeout_ms: input.timeout_ms });
+      return { ok: result.is_error !== true, tool: name, duration_ms: Date.now() - started, result };
+    } catch (error) { return { ok: false, tool: name, duration_ms: Date.now() - started, error: error.message }; }
+  }
+  if (name === 'shodan_lookup') {
+    const started = Date.now();
+    try {
+      const result = await runShodanLookup({ kind: input.kind, value: input.value }, 'jarvis');
+      return { ok: true, tool: name, duration_ms: Date.now() - started, result };
+    } catch (error) { return { ok: false, tool: name, duration_ms: Date.now() - started, error: error.message }; }
+  }
+  if (name === 'shodan_status') {
+    return { ok: true, tool: name, duration_ms: 0, result: shodanStatus() };
   }
   return executeBrowserTool(name, input);
 }
@@ -2249,18 +2330,25 @@ function projectProgress(tasks, milestones, code) {
   return total ? Math.round((taskScore + milestoneScore) / total) : 0;
 }
 
+async function archiveStaleHistory(all = false) {
+  const age = all ? '' : " AND updated_at < now() - interval '14 days'";
+  const runs = await query("UPDATE agent_runs SET archived_at=now() WHERE archived_at IS NULL AND status IN ('failed','cancelled')" + age + ' RETURNING id');
+  const jobs = await query("UPDATE mac_jobs SET archived_at=now() WHERE archived_at IS NULL AND status IN ('failed','cancelled')" + age + ' RETURNING id');
+  return { archivedRuns: runs.rowCount, archivedMacJobs: jobs.rowCount, scope: all ? 'all_failed_and_cancelled' : 'older_than_14_days' };
+}
 async function agentsProjectsState() {
+  await archiveStaleHistory(false).catch((error) => console.error('history archive failed', error.message));
   const [agents, routes, runs, projects, controls, updates, bridge, studioTasks, milestones, macJobs] = await Promise.all([
     query('SELECT * FROM agent_registry ORDER BY name'),
     query('SELECT * FROM agent_provider_routes ORDER BY agent_id,provider'),
-    query('SELECT * FROM agent_runs ORDER BY updated_at DESC'),
+    query('SELECT * FROM agent_runs WHERE archived_at IS NULL ORDER BY updated_at DESC'),
     query('SELECT * FROM studio_projects ORDER BY name'),
     query('SELECT * FROM project_controls'),
     query('SELECT * FROM project_updates ORDER BY created_at DESC LIMIT 200'),
     query("SELECT * FROM mac_bridge_status WHERE id='primary'"),
     query('SELECT * FROM studio_tasks'),
     query('SELECT * FROM studio_milestones'),
-    query('SELECT * FROM mac_jobs ORDER BY created_at DESC LIMIT 100'),
+    query('SELECT * FROM mac_jobs WHERE archived_at IS NULL ORDER BY created_at DESC LIMIT 100'),
   ]);
   const controlMap = new Map(controls.rows.map((control) => [control.project_code, control]));
   return {
@@ -3184,7 +3272,7 @@ async function handle(req, res) {
     res.setHeader('set-cookie', sessionCookie(req, issueSession()));
   }
   if (req.method === 'GET' && url.pathname === '/' && config.openAccess && !requireSession(req)) {
-    const ttl = 365 * 24 * 60 * 60 * 1000;
+    const ttl = 30 * 24 * 60 * 60 * 1000;
     res.setHeader('set-cookie', sessionCookie(req, issueSession(ttl), Math.floor(ttl / 1000)));
   }
   if (req.method === 'GET' && await serveStatic(url.pathname, res)) return;
@@ -3207,7 +3295,7 @@ async function handle(req, res) {
     if (!ticketRow.rows.length) throw Object.assign(new Error('login ticket is invalid or expired'), { statusCode: 401 });
     await query('UPDATE login_tickets SET used_at=COALESCE(used_at,now()) WHERE id=$1', [ticketRow.rows[0].id]).catch(() => null);
     const remember = url.searchParams.get('remember') === '1';
-    const sessionTtl = remember ? 365 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
+    const sessionTtl = remember ? 30 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
     res.writeHead(302, { location: '/', 'set-cookie': sessionCookie(req, issueSession(sessionTtl), Math.floor(sessionTtl / 1000)), 'cache-control': 'no-store' });
     return res.end();
   }
@@ -3237,7 +3325,7 @@ async function handle(req, res) {
     }
     if (!authorized) throw Object.assign(new Error('Invalid password'), { statusCode: 401 });
     const remember = body.remember !== false;
-    const ttl = remember ? 365 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
+    const ttl = remember ? 30 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
     res.setHeader('set-cookie', sessionCookie(req, issueSession(ttl), Math.floor(ttl / 1000)));
     return sendJson(res, 200, { ok: true, remember });
   }
@@ -3364,6 +3452,7 @@ async function handle(req, res) {
   const skillMatch = url.pathname.match(/^\/v1\/skills\/([0-9a-f-]{36})$/);
   if (req.method === 'PATCH' && skillMatch) { await requirePermission(req, 'model:write'); req.body = (await readJson(req)) || {}; return sendJson(res, 200, await updateSkill(skillMatch[1], req.body)); }
   if (req.method === 'DELETE' && skillMatch) { await requirePermission(req, 'model:write'); return sendJson(res, 200, await deleteSkill(skillMatch[1])); }
+  if (req.method === 'POST' && url.pathname === '/v1/skills/install-github') { await requirePermission(req, 'model:write'); req.body = (await readJson(req)) || {}; return sendJson(res, 201, await installSkillFromGitHub(req.body, req.principal?.id || 'owner')); }
   if (req.method === 'GET' && url.pathname === '/v1/characters') { await requirePermission(req, 'read'); return sendJson(res, 200, await listCharacters()); }
   if (req.method === 'POST' && url.pathname === '/v1/characters') { await requirePermission(req, 'provider:write'); req.body = (await readJson(req, 8 * 1024 * 1024)) || {}; return sendJson(res, 201, await saveCharacter(req.body)); }
   const characterImageMatch = url.pathname.match(/^\/v1\/characters\/([0-9a-f-]{36})\/image$/);
@@ -3577,6 +3666,7 @@ async function handle(req, res) {
     res.writeHead(200, { 'content-type': speech.mime || 'audio/mpeg', 'content-length': speech.buffer.length, 'cache-control': 'no-store', 'x-jarvis-voice-id': speech.voiceId || '', 'x-jarvis-voice-model': speech.modelId || provider, 'x-jarvis-voice-engine': provider, 'x-jarvis-voice-gender': gender });
     return res.end(speech.buffer);
   }
+  if (req.method === 'GET' && url.pathname === '/v1/voice/status') return sendJson(res, 200, { whisper_ready: whisperWarm, engine: 'whisper.cpp-base' });
   if (req.method === 'POST' && url.pathname === '/v1/voice/transcribe') {
     await requirePermission(req, 'provider:write');
     const contentType = String(req.headers['content-type'] || 'audio/webm');
@@ -3587,9 +3677,11 @@ async function handle(req, res) {
       const browserLanguage = String(req.headers['x-jarvis-language'] || '').split('-')[0];
       transcript = await transcribeJarvisAudioLocally(audio, contentType, browserLanguage);
     } catch (localError) {
-      const voiceSetting = await query("SELECT value FROM runtime_settings WHERE key='voice.enabled'");
-      if (voiceSetting.rows[0]?.value !== true) throw Object.assign(new Error(`Local transcription failed: ${localError.message}`), { statusCode: localError.statusCode || 502 });
-      transcript = await transcribeJarvisAudio(audio, contentType);
+      try {
+        transcript = await transcribeJarvisAudio(audio, contentType);
+      } catch (remoteError) {
+        throw Object.assign(new Error(`Local transcription failed: ${localError.message}`), { statusCode: localError.statusCode || 502 });
+      }
     }
     await query('INSERT INTO audit_events (actor,action,entity_type,entity_id,detail) VALUES ($1,$2,$3,$4,$5)', ['owner', 'voice.transcribed', transcript.engine || 'elevenlabs_scribe', null, { bytes: audio.length, engine: transcript.engine || 'elevenlabs_scribe', language: transcript.language_code, characters: transcript.text.length }]).catch(() => {});
     return sendJson(res, 200, transcript);
@@ -3644,6 +3736,7 @@ async function handle(req, res) {
     return sendJson(res, 200, routeHermesTask({ title: req.body.title || '', instruction: req.body.instruction || req.body.task || '', requestedRole: req.body.agent_role || req.body.role || null }));
   }
   if (req.method === 'POST' && url.pathname === '/v1/hermes/jobs') { await requirePermission(req, 'agent:write'); req.body = await readJson(req); return sendJson(res, 201, await createHermesJob(req.body)); }
+  if (req.method === 'POST' && url.pathname === '/v1/agents/runs/clear-history') { await requirePermission(req, 'agent:write'); return sendJson(res, 200, await archiveStaleHistory(true)); }
   if (req.method === 'POST' && url.pathname === '/v1/agents/codex/jobs') { await requirePermission(req, 'agent:write'); req.body = await readJson(req); return sendJson(res, 201, await createCodexJob(req.body)); }
   if (req.method === 'POST' && url.pathname === '/v1/agents/claude/jobs') { await requirePermission(req, 'agent:write'); req.body = await readJson(req); return sendJson(res, 201, await createClaudeJob(req.body)); }
   const hermesApproveMatch = url.pathname.match(/^\/v1\/hermes\/jobs\/([0-9a-f-]+)\/approve$/);
@@ -3784,10 +3877,26 @@ async function handle(req, res) {
   return notFound(res);
 }
 
+let whisperWarm = false;
 const server = http.createServer((req, res) => handle(req, res).catch((err) => error(res, err)));
 server.requestTimeout = 600000;
 seedSkills().then((added) => console.log(`skills seed: ${added} added`)).catch((error) => console.error('skills seed failed:', error.message));
-server.listen(config.port, '127.0.0.1', () => console.log(`JARVIS API listening on 127.0.0.1:${config.port}`));
+server.listen(config.port, '127.0.0.1', () => {
+  console.log(`JARVIS API listening on 127.0.0.1:${config.port}`);
+  setTimeout(() => {
+    try {
+      const rate = 16000, samples = rate;
+      const header = Buffer.alloc(44);
+      header.write('RIFF', 0); header.writeUInt32LE(36 + samples * 2, 4); header.write('WAVE', 8);
+      header.write('fmt ', 12); header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22);
+      header.writeUInt32LE(rate, 24); header.writeUInt32LE(rate * 2, 28); header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34);
+      header.write('data', 36); header.writeUInt32LE(samples * 2, 40);
+      transcribeJarvisAudioLocally(Buffer.concat([header, Buffer.alloc(samples * 2)]), 'audio/wav', 'en')
+        .catch(() => {})
+        .finally(() => { whisperWarm = true; console.log('whisper warm-up finished'); });
+    } catch (error) { console.error('whisper warm-up failed:', error.message); }
+  }, 3000);
+});
 let shuttingDown = false;
 async function shutdown(signal) {
   if (shuttingDown) return;

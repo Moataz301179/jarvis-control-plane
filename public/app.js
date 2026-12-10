@@ -1,6 +1,6 @@
 if (window.location.protocol === 'file:') window.location.replace('http://127.0.0.1:13100/');
   const isIOSDevice=/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
-const state = { character: { kind: 'builtin' }, characters: [], status: null, data: null, settings: null, ollamaStatus: null, telegramStatus: null, nousStatus: null, agentRingStatus: null, githubStatus: null, repositories: [], ventureRepositories: [], capabilityAudit: null, hermesState: null, memoryEntries: [], approvals: [], accountConnections: [], factory: {catalog:null,agents:[],runs:[],schedules:[],handoffs:[]}, selectedAgent: null, selectedProject: null, conversationId: null, chatMessages: [], imageData: null, imageName: null, muted: false, micMuted: false, listening: false, elevenStatus: null, voiceSession: null, voiceAudio: null, voiceAudioUrl: null, voiceAudioContext: null, voiceAudioSource: null, audioMeterFrame: null, wakeArmed: false, wakeStarting: false, wakeRecognition: null, wakeRestartTimer: null, rearmAfterVoice: false, autoWake: false };
+const state = { character: { kind: 'builtin' }, characters: [], status: null, data: null, settings: null, ollamaStatus: null, telegramStatus: null, nousStatus: null, agentRingStatus: null, githubStatus: null, repositories: [], ventureRepositories: [], capabilityAudit: null, hermesState: null, memoryEntries: [], approvals: [], accountConnections: [], factory: {catalog:null,agents:[],runs:[],schedules:[],handoffs:[]}, selectedAgent: null, selectedProject: null, conversationId: null, chatMessages: [], imageData: null, imageName: null, muted: false, micMuted: false, listening: false, elevenStatus: null, voiceSession: null, voiceAudio: null, voiceAudioUrl: null, voiceAudioContext: null, voiceAudioSource: null, audioMeterFrame: null, wakeArmed: false, wakeStarting: false, wakeRecognition: null, wakeRestartTimer: null, rearmAfterVoice: false, autoWake: false, voiceLoop: false };
 const $ = (selector) => document.querySelector(selector);
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[char]));
 const titleCase = (value) => String(value || '').replaceAll('_', ' ').replace(/\b\w/g, (char) => char.toUpperCase());
@@ -410,7 +410,7 @@ function installCollapsibleWidgets(){
   };
   const apply=element=>{const key=keyFor(element),button=element.querySelector(':scope > .panel-head > .widget-toggle, :scope > .widget-toggle'),title=(element.querySelector(':scope > .panel-head h3')?.textContent||'').trim(),hasSaved=Object.prototype.hasOwnProperty.call(collapsed,key),isCollapsed=hasSaved?Boolean(collapsed[key]):DEFAULT_COLLAPSED.has(title);element.classList.toggle('widget-collapsed',isCollapsed);element.dataset.widgetCollapsed=String(isCollapsed);if(button){button.setAttribute('aria-expanded',String(!isCollapsed));button.setAttribute('aria-label',isCollapsed?'Expand widget':'Collapse widget');const label=isCollapsed?'+':'−';if(button.textContent!==label)button.textContent=label;}};
   const enhance=()=>{
-    document.querySelectorAll('article.panel, .resource-card').forEach(element=>{
+    document.querySelectorAll('article.panel, .resource-card').forEach(element=>{if(element.closest('#statusConsole'))return;
       const head=element.querySelector(':scope > .panel-head');
       if(!head)return;
       keyFor(element);
@@ -558,11 +558,11 @@ function installControlSurfaces(){
   const shell=$('#shell'),main=$('.main'),chat=$('#chatConsole'),overview=$('#view-overview'),metrics=$('#overviewMetrics');
   if(shell&&main&&chat&&!$('#statusConsole')){
     const status=document.createElement('aside');status.id='statusConsole';status.className='status-rail';status.setAttribute('aria-label','JARVIS runtime status and approvals');
-    status.innerHTML=`<article class="panel status-summary"><div class="panel-head"><div><span class="micro">LIVE CONTROL PLANE</span><h3>Runtime Status</h3></div><span class="pill">LIVE</span></div><div class="stack"><div class="system-row"><div><strong>Worker</strong><small>Authenticated execution queue</small></div><span id="statusWorker" class="pill">CHECKING</span></div><div class="system-row"><div><strong>Voice pipeline</strong><small>Local Whisper input · local speech output</small></div><span id="statusVoice" class="pill">CHECKING</span></div><div class="system-row"><div><strong>Telegram</strong><small>Owner channel and inbound bridge</small></div><span id="statusTelegram" class="pill">CHECKING</span></div><div class="system-row"><div><strong>Mac bridge</strong><small>Local desktop execution</small></div><span id="statusMac" class="pill">CHECKING</span></div></div></article><article class="panel status-note"><div class="panel-head"><div><span class="micro">CONVERSATION</span><h3>Owner workspace</h3></div></div><p class="muted">Chat stays in the main workspace. This rail keeps operational status and approvals visible while work is running.</p></article>`;
-    shell.insertBefore(status,chat);
+    status.innerHTML=`<article class="panel status-summary"><div class="panel-head"><div><h3>Status</h3></div></div><div class="status-list"><div class="status-line"><span>Worker</span><b id="statusWorker">CHECKING</b></div><div class="status-line"><span>Voice</span><b id="statusVoice">CHECKING</b></div><div class="status-line"><span>Telegram</span><b id="statusTelegram">CHECKING</b></div><div class="status-line"><span>Mac bridge</span><b id="statusMac">CHECKING</b></div></div></article>`;
+  shell.insertBefore(status,chat);
   }
   const approvalHost=$('#statusConsole')||overview;
-  if(approvalHost&&!$('#approvalInboxPanel')){const panel=document.createElement('article');panel.id='approvalInboxPanel';panel.className='panel approval-inbox';panel.innerHTML='<div class="panel-head"><div><span class="micro">OWNER DECISIONS</span><h3>Approval Inbox</h3></div><span id="approvalCount" class="pill">0 PENDING</span></div><div id="approvalInbox" class="stack"></div>';approvalHost.appendChild(panel);}
+  if(approvalHost&&!$('#approvalInboxPanel')){const panel=document.createElement('article');panel.id='approvalInboxPanel';panel.className='panel approval-inbox';panel.innerHTML='<div class="panel-head"><div><h3>Approvals</h3></div><span id="approvalCount" class="pill">0</span></div><div id="approvalInbox" class="stack"></div>';approvalHost.appendChild(panel);}
   const agents=$('#view-agents'),grid=$('#agentGrid');
   if(agents&&grid&&!$('#connectedAccountsPanel')){const panel=document.createElement('article');panel.id='connectedAccountsPanel';panel.className='panel';panel.innerHTML='<div class="panel-head"><div><span class="micro">AUTHENTICATED CONNECTIONS</span><h3>Connected Accounts</h3></div><span id="accountConnectionCount" class="pill">0 CONNECTED</span></div><p class="muted">JARVIS never stores passwords. Login occurs in its dedicated browser profile; independent browser evidence determines whether the session is verified.</p><div id="accountConnectionList" class="stack"></div>';agents.insertBefore(panel,grid);}
 }
@@ -574,7 +574,7 @@ function renderAccountConnections(){
   const node=$('#accountConnectionList');if(!node)return;const accounts=state.accountConnections||[];const verified=accounts.filter(a=>a.status==='verified').length;$('#accountConnectionCount').textContent=`${verified} VERIFIED`;
   node.innerHTML=accounts.length?accounts.map(account=>`<div class="system-row"><div><strong>${esc(account.service)} · ${esc(account.account_alias)}</strong><small>${esc(account.project_code)} · ${esc(account.status)} · expires ${formatTime(account.expires_at)}</small></div><div class="button-row">${['opened','awaiting_verification','failed'].includes(account.status)?`<button class="holo-button primary" data-account-verify="${esc(account.id)}">VERIFY LOGIN</button>`:statusBadge(account.status)}</div></div>`).join(''):'<div class="empty-state">No account connections yet. Ask JARVIS in chat to connect an account.</div>';
 }
-const titles = { overview: 'OVERVIEW', agents: 'AGENTS', projects: 'PROJECTS', mac: 'MAC CONTROL', settings: 'SETTINGS', memory: 'MEMORY', security: 'SECURITY', skills: 'SKILLS' };
+const titles = { overview: 'OVERVIEW', agents: 'AGENTS', projects: 'PROJECTS', mac: 'MAC CONTROL', monitor: 'MONITOR', settings: 'SETTINGS', memory: 'MEMORY', security: 'SECURITY', skills: 'SKILLS' };
 function setView(view) { for (const b of document.querySelectorAll('[data-view]')) b.classList.toggle('active', b.dataset.view === view); for (const v of document.querySelectorAll('.view')) v.classList.toggle('active', v.id === `view-${view}`); $('#pageTitle').textContent = titles[view]; if (view === 'security') loadSecurityScope(); if (view === 'skills') loadSkills(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
 
 function renderStatus() {
@@ -586,21 +586,19 @@ function renderStatus() {
   $('#routerBalance').textContent = state.status.providers.openrouter.ready ? 'CONNECTED' : 'NOT READY';
   const voiceSpendEnabled=Boolean(state.settings?.settings?.voice?.enabled);
   $('#voiceBalance').textContent = state.status.providers.elevenlabs.configured ? (voiceSpendEnabled && state.status.providers.elevenlabs.ready ? 'READY' : 'SPEND OFF') : 'NOT SET';
-  const updateRail=(selector,text,ready)=>{const node=$(selector);if(!node)return;node.textContent=text;node.className=`pill ${ready?'':'off'}`;};
+  const updateRail=(selector,text,ready)=>{const node=$(selector);if(!node)return;node.textContent=text;node.className=ready?'':'off';};
   updateRail('#statusWorker',workers?`${workers} ONLINE`:'OFFLINE',workers>0);
   const voiceEngine=String(state.settings?.settings?.voice?.provider||'browser').toUpperCase();
   const voiceReady=voiceEngine==='ELEVENLABS'?Boolean(state.status.providers.elevenlabs.ready):true;
   updateRail('#statusVoice',voiceReady?voiceEngine:'CHECK FAILED',voiceReady);
   updateRail('#statusTelegram',state.status.providers.telegram.ready?'CONNECTED':state.status.providers.telegram.configured?'CHECK FAILED':'NOT SET',state.status.providers.telegram.ready);
+  const nous=state.nousStatus||{};$('#nousBalance').textContent=nous.ready?'CONNECTED':nous.configured?'CHECK FAILED':'NOT SET';
   updateRail('#statusMac',state.data?.macBridge?.status==='online'?'ONLINE':String(state.data?.macBridge?.status||'OFFLINE').toUpperCase(),state.data?.macBridge?.status==='online');
 }
 
 function renderOverview() {
   if (!state.data) return;
   const activeRuns = state.data.runs.filter((run) => ['queued','running','paused','blocked'].includes(run.status));
-  $('#heroAgents').textContent = `${state.data.agents.filter((agent) => agent.status.includes('active')).length} / ${state.data.agents.length}`;
-  $('#heroProjects').textContent = String(state.data.projects.length).padStart(2, '0');
-  $('#heroMac').textContent = state.data.macBridge.status.toUpperCase();
   $('#agentNavCount').textContent = state.data.agents.length;
   $('#projectNavCount').textContent = state.data.projects.length;
   $('#macNavState').textContent = state.data.macBridge.status === 'online' ? 'ON' : 'OFF';
@@ -623,10 +621,6 @@ function renderUsage(){
   $('#settingsUsage').innerHTML=[['ElevenLabs',voice.enabled?(el.ready?'READY':'OFFLINE'):'SPEND OFF',voice.enabled?(el.ready?`${el.charactersUsed??'—'} / ${el.characterLimit??'—'} characters`:'Not authenticated'):'Paid speech generation is disabled',voice.enabled&&el.ready],['OpenRouter',s.providers.openrouter.ready?'READY':'OFFLINE','Free-model routing',s.providers.openrouter.ready],['Ollama',s.providers.ollama.ready?'READY':'OFFLINE','Private local inference',s.providers.ollama.ready]].map(([name,status,detail,ready])=>`<div class="system-row"><div><strong>${esc(name)}</strong><small>${esc(detail)}</small></div><span class="pill ${ready?'':'off'}">${esc(status)}</span></div>`).join('');
   $('#runtimeSettings').innerHTML=`<div class="system-row"><div><strong>Worker runtime</strong><small>${s.workers.filter(w=>w.online).length} of ${s.workers.length} authenticated</small></div><span class="pill ${s.workers.some(w=>w.online)?'':'off'}">${s.workers.some(w=>w.online)?'ONLINE':'OFFLINE'}</span></div><div class="system-row"><div><strong>Mac bridge</strong><small>${esc(s.macBridge.hostname||'No host')}</small></div><span class="pill ${s.macBridge.status==='online'?'':'off'}">${esc(s.macBridge.status)}</span></div><div class="system-row"><div><strong>Voice allowance today</strong><small>${sessions} / ${voice.daily_session_limit} sessions</small></div><span class="pill">${voice.session_max_seconds}s MAX</span></div><div class="button-row"><button id="auditCapabilities" class="holo-button" type="button">RUN LIVE CAPABILITY AUDIT</button></div><div id="capabilityAuditList" class="stack"></div>`;
   renderCapabilityAudit();
-  $('#ollamaCloudStatus').textContent=state.ollamaStatus?.ready?'READY':state.ollamaStatus?.configured?'CHECK FAILED':'NOT CONFIGURED';
-  $('#ollamaCloudStatus').className=`status ${state.ollamaStatus?.ready?'completed':'failed'}`;
-  $('#ollamaBaseUrl').value=state.ollamaStatus?.base_url||'https://ollama.com';
-  $('#ollamaMessage').textContent=state.ollamaStatus?.ready?`Connected · ${state.ollamaStatus.models||0} models available`:state.ollamaStatus?.configured?'Key saved but connection failed':'Paste an Ollama API key to enable cloud routing.';
   $('#telegramStatus').textContent=state.telegramStatus?.ready?'CONNECTED':state.telegramStatus?.configured?'CHECK FAILED':'NOT CONFIGURED';
   $('#telegramStatus').className=`status ${state.telegramStatus?.ready?'completed':'failed'}`;
   if(state.telegramStatus?.chat_id)$('#telegramChatId').value=state.telegramStatus.chat_id;
@@ -766,6 +760,7 @@ async function speak(text){
   const finish=()=>{
     if(finished)return;finished=true;stopMouthAnimation();document.body.classList.remove('jarvis-speaking');renderSoundState();
     if((resumeWake||state.rearmAfterVoice||state.autoWake)&&!state.voiceSession)setTimeout(()=>{if(!state.voiceSession&&!state.wakeArmed)armWakeWord();state.rearmAfterVoice=false;},900);
+    if(state.voiceLoop&&!state.voiceSession)setTimeout(()=>{if(state.voiceLoop&&!state.voiceSession&&!voiceTurnTranscribing&&!(voiceTurnRecorder&&voiceTurnRecorder.state!=='inactive'))startVoiceTurn();},600);
   };
   const paidVoiceEnabled=state.settings?.settings?.voice?.enabled===true&&state.elevenStatus?.ready;
   const engine=state.settings?.settings?.voice?.provider||'browser';
@@ -803,7 +798,7 @@ function finishVoiceTurn(){clearVoiceTurnResources();document.body.classList.rem
 function stopVoiceTurnRecording(send=true){voiceTurnShouldSend=send;if(voiceTurnRecorder&&voiceTurnRecorder.state!=='inactive'){try{voiceTurnRecorder.stop();}catch{finishVoiceTurn();}}}
 async function transcribeVoiceBlob(blob){
   if(!blob?.size){toast('No audio was captured');finishVoiceTurn();return;}
-  voiceTurnTranscribing=true;document.body.classList.add('jarvis-thinking');toast('Transcribing your voice…');
+  voiceTurnTranscribing=true;document.body.classList.add('jarvis-thinking');toast('Transcribing your voice…');const slowVoiceNotice=setTimeout(()=>{const cs=document.getElementById('chatStatus');if(cs)cs.textContent='STILL TRANSCRIBING · VOICE ENGINE WARMING UP';toast('Still transcribing — the voice engine is warming up');},4000);
   try{
     const response=await fetch('/v1/voice/transcribe',{method:'POST',credentials:'same-origin',headers:{'content-type':blob.type||'audio/webm','x-jarvis-language':navigator.language||'en'},body:blob});
     const result=await response.json().catch(()=>({}));
@@ -812,8 +807,9 @@ async function transcribeVoiceBlob(blob){
     if(!transcript)throw new Error('No speech was detected');
     const input=$('#chatInput');input.value=transcript;toast(`Heard: ${transcript.slice(0,100)}`);
     await sendChat();
+    if(state.voiceLoop&&localStorage.getItem('jarvis_speak_replies_v2')==='0')setTimeout(()=>{if(state.voiceLoop&&!voiceTurnTranscribing&&!(voiceTurnRecorder&&voiceTurnRecorder.state!=='inactive'))startVoiceTurn();},900);
   }catch(error){console.error(error);toast(`Voice input: ${error.message}`);}
-  finally{voiceTurnTranscribing=false;document.body.classList.remove('jarvis-thinking');}
+  finally{clearTimeout(slowVoiceNotice);const cs=document.getElementById('chatStatus');if(cs)cs.textContent='TEXT · IMAGE · VOICE';voiceTurnTranscribing=false;document.body.classList.remove('jarvis-thinking');}
 }
 async function startMediaVoiceTurn(){
   const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}});
@@ -861,7 +857,7 @@ function startBrowserSpeechTurn(){
 async function startVoiceTurn(){
   if(state.micMuted){toast('Microphone is muted');return;}
   if(voiceTurnTranscribing){toast('Please wait for the current transcription');return;}
-  if(voiceTurnRecorder&&voiceTurnRecorder.state!=='inactive'){stopVoiceTurnRecording(true);return;}
+  if(voiceTurnRecorder&&voiceTurnRecorder.state!=='inactive'){state.voiceLoop=false;stopVoiceTurnRecording(true);return;}
   if(voiceTurnRecognition){try{voiceTurnRecognition.stop();}catch{}return;}
   if(navigator.mediaDevices?.getUserMedia&&window.MediaRecorder){
     document.body.classList.add('jarvis-listening');setListening(true);renderSoundState();
@@ -939,7 +935,7 @@ async function startElevenVoice(initialRequest=''){
 installAudioControls();installClaudeControls();installHermesControls();installAgentFactory();installRepositoryRegistry();installGithubControls();installProviderKeyControls();installTwilioControls();installFaceTimeControls();installCharacterControls();installPasswordControls();installControlSurfaces();installPresenceLipSync();installChatPresence();installChatSessions();installSpeakToggle();installHandsFreeControl();installNavigationIA();installOverviewControls();installCollapsibleWidgets();
 $('#loginForm').addEventListener('submit',async(e)=>{e.preventDefault();try{const response=await fetch('/v1/session',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({password:$('#token').value,remember:$('#rememberDevice')?.checked!==false})});const body=await response.json().catch(()=>({}));if(!response.ok)throw new Error(body.error||`Login failed (${response.status})`);$('#token').value='';await bootstrap();}catch(err){$('#loginError').textContent=err.message;}});
 for(const b of document.querySelectorAll('[data-view]'))b.addEventListener('click',()=>setView(b.dataset.view));for(const b of document.querySelectorAll('[data-jump]'))b.addEventListener('click',()=>setView(b.dataset.jump));$('#homeButton').addEventListener('click',()=>setView('overview'));$('#logout').addEventListener('click',async()=>{await api('/v1/session',{method:'DELETE'});showLogin();});
-$('#refreshAgents').addEventListener('click',loadData);$('#refreshProjects').addEventListener('click',loadData);$('#refreshMac').addEventListener('click',loadData);$('#refreshModels').addEventListener('click',()=>loadModels(true));$('#applyModel').addEventListener('click',async()=>{const[provider,...rest]=$('#modelSelect').value.split('::');try{await api('/v1/models/select',{method:'POST',body:JSON.stringify({provider,model:rest.join('::')})});toast('Model applied');await Promise.all([loadModels(),loadStatus()]);}catch(e){toast(e.message)}});
+$('#refreshAgents').addEventListener('click',loadData);(()=>{const b=document.createElement('button');b.id='clearHistory';b.className='holo-button';b.textContent='CLEAR HISTORY';b.title='Archive all failed and cancelled runs and Mac jobs. Nothing is deleted.';$('#refreshAgents').after(b);b.addEventListener('click',async()=>{if(!confirm('Archive all failed and cancelled runs and Mac jobs? They are hidden, not deleted.'))return;try{const r=await api('/v1/agents/runs/clear-history',{method:'POST',body:'{}'});toast('Archived '+(r.archivedRuns+r.archivedMacJobs)+' items');await loadData();}catch(e){toast(e.message)}});})();$('#refreshProjects').addEventListener('click',loadData);$('#refreshMac').addEventListener('click',loadData);$('#refreshModels').addEventListener('click',()=>loadModels(true));$('#applyModel').addEventListener('click',async()=>{const[provider,...rest]=$('#modelSelect').value.split('::');try{await api('/v1/models/select',{method:'POST',body:JSON.stringify({provider,model:rest.join('::')})});toast('Model applied');await Promise.all([loadModels(),loadStatus()]);}catch(e){toast(e.message)}});
 $('#refreshSettings').addEventListener('click',loadData);
 document.getElementById('speakReplies')?.addEventListener('change',(e)=>{localStorage.setItem('jarvis_speak_replies_v2',e.target.checked?'1':'0');toast(e.target.checked?'JARVIS will speak replies':'Spoken replies disabled');});
 
@@ -1008,7 +1004,6 @@ $('#phoneLogin')?.addEventListener('click',async()=>{
   }catch(err){message.textContent=err.message;}
 });
 $('#settingsForm').addEventListener('submit',async(e)=>{e.preventDefault();try{state.settings=await api('/v1/settings',{method:'PATCH',body:JSON.stringify({voice:{session_max_seconds:Number($('#voiceMaxSeconds').value),daily_session_limit:Number($('#voiceDailyLimit').value),provider:$('#voiceProvider')?.value||'browser'}})});renderUsage();$('#settingsMessage').textContent='Voice limits saved';toast('Settings saved');}catch(err){$('#settingsMessage').textContent=err.message;}});
-$('#ollamaForm').addEventListener('submit',async(e)=>{e.preventDefault();try{state.ollamaStatus=await api('/v1/providers/ollama',{method:'POST',body:JSON.stringify({api_key:$('#ollamaApiKey').value,base_url:$('#ollamaBaseUrl').value})});$('#ollamaApiKey').value='';renderUsage();await loadModels(true);toast('Ollama provider saved');}catch(err){$('#ollamaMessage').textContent=err.message;}});
 $('#nousForm').addEventListener('submit',async(e)=>{e.preventDefault();try{state.nousStatus=await api('/v1/providers/nous',{method:'POST',body:JSON.stringify({api_key:$('#nousApiKey').value,base_url:$('#nousBaseUrl').value})});$('#nousApiKey').value='';renderUsage();await loadModels(true);toast('Nous provider saved');}catch(err){$('#nousMessage').textContent=err.message;}});
 $('#agentRingForm').addEventListener('submit',async(e)=>{e.preventDefault();try{const result=await api('/v1/agent-ring/call',{method:'POST',body:JSON.stringify({message:$('#agentRingCallMessage').value,to_phone:$('#agentRingPhone').value.trim()||null})});$('#agentRingMessage').textContent=result?.placed?'Call placed':`Not placed · ${result?.reason||result?.error||'unknown'}`;toast(result?.placed?'Call placed':'Call failed');}catch(err){$('#agentRingMessage').textContent=err.message;}});
 $('#testAgentRing').addEventListener('click',async()=>{try{const result=await api('/v1/agent-ring',{method:'GET'});state.agentRingStatus=result;renderUsage();toast(result?.configured?'Bridge configured':'Bridge not configured');}catch(err){toast(err.message)}});
@@ -1017,7 +1012,7 @@ $('#telegramForm').addEventListener('submit',async(e)=>{e.preventDefault();try{s
 $('#testTelegram').addEventListener('click',async()=>{try{const result=await api('/v1/providers/telegram/test',{method:'POST',body:'{}'});$('#telegramMessage').textContent=`Test delivered · message ${result.message_id}`;}catch(err){$('#telegramMessage').textContent=err.message;}});
 $('#testTelegramVoice').addEventListener('click',async()=>{try{const result=await api('/v1/providers/telegram/test-voice',{method:'POST',body:'{}'});$('#telegramMessage').textContent=`Voice test delivered · message ${result.message_id}`;}catch(err){$('#telegramMessage').textContent=err.message;}});
 function setChatWorkspace(open){const main=$('.main'),chat=$('#chatConsole'),shell=$('#shell');if(!main||!chat||!shell)return;main.classList.toggle('chat-open',open);shell.classList.toggle('chat-open',open);chat.classList.toggle('open',open);if(open)setTimeout(()=>$('#chatInput').focus(),250);}
-$('#openChat').addEventListener('click',()=>setChatWorkspace(true));$('#chatClose').addEventListener('click',()=>setChatWorkspace(false));$('#chatForm').addEventListener('submit',e=>{e.preventDefault();sendChat()});$('#chatInput').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendChat()}});$('#micButton').addEventListener('click',()=>{setChatWorkspace(true);if(state.micMuted){toast('Microphone is muted');return;}if(state.voiceSession){state.rearmAfterVoice=false;stopLiveVoice();}else startVoiceTurn();});$('#talkButton').addEventListener('click',()=>{setChatWorkspace(true);if(state.micMuted){toast('Microphone is muted');return;}if(state.voiceSession){state.rearmAfterVoice=false;stopLiveVoice();}else startVoiceTurn();});$('#muteButton').addEventListener('click',toggleMicMute);$('#attachImage').addEventListener('click',()=>$('#chatImageInput').click());$('#chatImageInput').addEventListener('change',e=>{const file=e.target.files?.[0];if(!file)return;if(file.size>4*1024*1024){toast('Image must be 4 MB or smaller');clearImage();return;}const reader=new FileReader();reader.onload=()=>{state.imageData=reader.result;state.imageName=file.name;$('#imagePreviewImg').src=reader.result;$('#imageName').textContent=file.name;$('#imagePreview').hidden=false;};reader.readAsDataURL(file)});$('#removeImage').addEventListener('click',clearImage);
+$('#openChat').addEventListener('click',()=>setChatWorkspace(true));$('#chatClose').addEventListener('click',()=>setChatWorkspace(false));$('#chatForm').addEventListener('submit',e=>{e.preventDefault();sendChat()});$('#chatInput').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendChat()}});$('#micButton').addEventListener('click',()=>{setChatWorkspace(true);if(state.micMuted){toast('Microphone is muted');return;}if(state.voiceSession){state.rearmAfterVoice=false;stopLiveVoice();}else{state.voiceLoop=true;startVoiceTurn();}});$('#talkButton').addEventListener('click',()=>{setChatWorkspace(true);if(state.micMuted){toast('Microphone is muted');return;}if(state.voiceSession){state.rearmAfterVoice=false;stopLiveVoice();}else{state.voiceLoop=true;startVoiceTurn();}});$('#muteButton').addEventListener('click',toggleMicMute);$('#attachImage').addEventListener('click',()=>$('#chatImageInput').click());$('#chatImageInput').addEventListener('change',e=>{const file=e.target.files?.[0];if(!file)return;if(file.size>4*1024*1024){toast('Image must be 4 MB or smaller');clearImage();return;}const reader=new FileReader();reader.onload=()=>{state.imageData=reader.result;state.imageName=file.name;$('#imagePreviewImg').src=reader.result;$('#imageName').textContent=file.name;$('#imagePreview').hidden=false;};reader.readAsDataURL(file)});$('#removeImage').addEventListener('click',clearImage);
 $('#elevenForm').addEventListener('submit',async(e)=>{e.preventDefault();try{const data=await api('/v1/providers/elevenlabs',{method:'POST',body:JSON.stringify({api_key:$('#elevenApiKey').value,agent_id:$('#elevenAgentId').value})});$('#elevenApiKey').value='';renderElevenStatus(data);toast('ElevenLabs credentials saved encrypted');}catch(err){$('#elevenMessage').textContent=err.message;}});
 $('#testEleven').addEventListener('click',async()=>{try{const session=await api('/v1/voice/session',{method:'POST',body:'{}'});$('#elevenMessage').textContent=`Signed session issued · ${session.sessions_today}/${session.session_limit} used today · ${session.session_max_seconds}s cap`;}catch(err){$('#elevenMessage').textContent=err.message;}});
 $('#repositoryForm').addEventListener('submit',async(e)=>{e.preventDefault();const button=e.submitter||$('#repositoryForm').querySelector('button[type="submit"]');button.disabled=true;$('#repositoryMessage').textContent='Cloning and inspecting repository…';try{const repo=await api('/v1/repositories',{method:'POST',body:JSON.stringify({project_code:$('#repositoryProject').value,url:$('#repositoryUrl').value,install_dependencies:$('#repositoryInstallDependencies').checked})});$('#repositoryUrl').value='';$('#repositoryInstallDependencies').checked=false;$('#repositoryMessage').textContent=`${repo.repository} ready at ${String(repo.commit_sha).slice(0,12)}`;await loadData();}catch(err){$('#repositoryMessage').textContent=err.message;}finally{button.disabled=false;}});
@@ -1034,3 +1029,23 @@ updateClock();setInterval(updateClock,1000);setInterval(()=>{if(!$('#shell').hid
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')maybeAutoArmWake();});
 setInterval(()=>{if(!$('#shell').hidden)loadClaudeState().catch(()=>{});},15000);
 setTimeout(()=>loadClaudeState().catch(()=>{}),2500);
+
+/* monitor tab lazy loader */
+document.addEventListener('click', function (e) { var b = e.target.closest && e.target.closest('[data-view=monitor]'); if (!b) return; var f = document.getElementById('monitorFrame'); if (f && !f.getAttribute('src')) f.setAttribute('src', f.getAttribute('data-src')); });
+
+
+async function installVoiceWarmState(){
+  const talk=document.getElementById('talkButton'),mic=document.getElementById('micButton'),status=document.getElementById('chatStatus');
+  if(!talk)return;
+  const prev=status?status.textContent:'';
+  const originalLabel=talk.innerHTML;
+  const paint=warm=>{[talk,mic].forEach(b=>{if(!b)return;b.classList.toggle('warming',warm);b.setAttribute('aria-busy',String(warm));});if(warm&&talk.dataset.warmLabel!=='1'){talk.dataset.warmLabel='1';talk.textContent='WARMING UP';}else if(!warm&&talk.dataset.warmLabel==='1'){talk.dataset.warmLabel='0';talk.innerHTML=originalLabel;}if(status)status.textContent=warm?'VOICE ENGINE WARMING UP':prev;};
+  for(let i=0;i<20;i+=1){
+    let ready=false;
+    try{const r=await fetch('/v1/voice/status',{credentials:'same-origin'});const j=await r.json();ready=Boolean(j.whisper_ready);}catch{}
+    paint(!ready);if(ready)return;
+    await new Promise(res=>setTimeout(res,2000));
+  }
+  paint(false);
+}
+setTimeout(installVoiceWarmState,1200);
