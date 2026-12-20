@@ -589,8 +589,20 @@ function renderStatus() {
   const updateRail=(selector,text,ready)=>{const node=$(selector);if(!node)return;node.textContent=text;node.className=ready?'':'off';};
   updateRail('#statusWorker',workers?`${workers} ONLINE`:'OFFLINE',workers>0);
   const voiceEngine=String(state.settings?.settings?.voice?.provider||'browser').toUpperCase();
-  const voiceReady=voiceEngine==='ELEVENLABS'?Boolean(state.status.providers.elevenlabs.ready):true;
-  updateRail('#statusVoice',voiceReady?voiceEngine:'CHECK FAILED',voiceReady);
+  if(voiceEngine!=='ELEVENLABS'&&state.voiceReady===undefined&&!state.voiceReadyChecked){
+    state.voiceReadyChecked=true;
+    fetch('/v1/voice/status',{credentials:'same-origin'}).then(r=>r.ok?r.json():Promise.reject(new Error('unreadable'))).then(j=>{state.voiceReady=Boolean(j&&j.whisper_ready);renderStatus();}).catch(()=>{state.voiceReady=null;renderStatus();});
+  }
+  if(voiceEngine==='ELEVENLABS'){
+    const elReady=Boolean(state.status.providers.elevenlabs.ready);
+    updateRail('#statusVoice',elReady?'ELEVENLABS READY':'ELEVENLABS OFF',elReady);
+  }else if(state.voiceReady===true){
+    updateRail('#statusVoice',voiceEngine+' READY',true);
+  }else if(state.voiceReady===false){
+    updateRail('#statusVoice',voiceEngine+' NO ENGINE',false);
+  }else{
+    updateRail('#statusVoice',voiceEngine+' UNVERIFIED',false);
+  }
   updateRail('#statusTelegram',state.status.providers.telegram.ready?'CONNECTED':state.status.providers.telegram.configured?'CHECK FAILED':'NOT SET',state.status.providers.telegram.ready);
   const nous=state.nousStatus||{};$('#nousBalance').textContent=nous.ready?'CONNECTED':nous.configured?'CHECK FAILED':'NOT SET';
   updateRail('#statusMac',state.data?.macBridge?.status==='online'?'ONLINE':String(state.data?.macBridge?.status||'OFFLINE').toUpperCase(),state.data?.macBridge?.status==='online');
@@ -618,7 +630,7 @@ function renderUsage(){
   if(localStorage.getItem('jarvis_local_voice_migrated')!=='1'){localStorage.setItem('jarvis_speak_replies_v2','1');localStorage.setItem('jarvis_local_voice_migrated','1');}
   const speakToggle=document.getElementById('speakReplies');if(localStorage.getItem('jarvis_speak_replies_v2')===null)localStorage.setItem('jarvis_speak_replies_v2','1');if(speakToggle){speakToggle.checked=localStorage.getItem('jarvis_speak_replies_v2')!=='0';const speakLabel=speakToggle.closest('label');if(speakLabel){[...speakLabel.childNodes].filter(node=>node.nodeType===Node.TEXT_NODE).forEach(node=>{if(node.textContent.trim())node.textContent=' SPEAK CHAT REPLIES · USES THE SELECTED ENGINE';});speakLabel.title='Uses the browser/system voice. No ElevenLabs characters are used.';}}
   const voiceToggle=document.getElementById('voiceEnabled');if(voiceToggle)voiceToggle.checked=Boolean(s.settings.voice.enabled);const voiceProvider=document.getElementById('voiceProvider');if(voiceProvider)voiceProvider.value=s.settings.voice.provider||'browser';
-  $('#settingsUsage').innerHTML=[['ElevenLabs',voice.enabled?(el.ready?'READY':'OFFLINE'):'SPEND OFF',voice.enabled?(el.ready?`${el.charactersUsed??'—'} / ${el.characterLimit??'—'} characters`:'Not authenticated'):'Paid speech generation is disabled',voice.enabled&&el.ready],['OpenRouter',s.providers.openrouter.ready?'READY':'OFFLINE','Free-model routing',s.providers.openrouter.ready],['Ollama',s.providers.ollama.ready?'READY':'OFFLINE','Private local inference',s.providers.ollama.ready]].map(([name,status,detail,ready])=>`<div class="system-row"><div><strong>${esc(name)}</strong><small>${esc(detail)}</small></div><span class="pill ${ready?'':'off'}">${esc(status)}</span></div>`).join('');
+  $('#settingsUsage').innerHTML=[['ElevenLabs',voice.enabled?(el.ready?'READY':'OFFLINE'):'SPEND OFF',voice.enabled?(el.ready?`${el.charactersUsed??'—'} / ${el.characterLimit??'—'} characters`:'Not authenticated'):'Speech generation is switched off by the owner rule',voice.enabled&&el.ready],['OpenRouter',s.providers.openrouter.ready?'READY':'OFFLINE','Free-model routing',s.providers.openrouter.ready],['Ollama',s.providers.ollama.ready?'READY':'OFFLINE','Private local inference',s.providers.ollama.ready]].map(([name,status,detail,ready])=>`<div class="system-row"><div><strong>${esc(name)}</strong><small>${esc(detail)}</small></div><span class="pill ${ready?'':'off'}">${esc(status)}</span></div>`).join('');
   $('#runtimeSettings').innerHTML=`<div class="system-row"><div><strong>Worker runtime</strong><small>${s.workers.filter(w=>w.online).length} of ${s.workers.length} authenticated</small></div><span class="pill ${s.workers.some(w=>w.online)?'':'off'}">${s.workers.some(w=>w.online)?'ONLINE':'OFFLINE'}</span></div><div class="system-row"><div><strong>Mac bridge</strong><small>${esc(s.macBridge.hostname||'No host')}</small></div><span class="pill ${s.macBridge.status==='online'?'':'off'}">${esc(s.macBridge.status)}</span></div><div class="system-row"><div><strong>Voice allowance today</strong><small>${sessions} / ${voice.daily_session_limit} sessions</small></div><span class="pill">${voice.session_max_seconds}s MAX</span></div><div class="button-row"><button id="auditCapabilities" class="holo-button" type="button">RUN LIVE CAPABILITY AUDIT</button></div><div id="capabilityAuditList" class="stack"></div>`;
   renderCapabilityAudit();
   $('#telegramStatus').textContent=state.telegramStatus?.ready?'CONNECTED':state.telegramStatus?.configured?'CHECK FAILED':'NOT CONFIGURED';
@@ -642,7 +654,78 @@ function openAgent(id) { const agent=state.data.agents.find(a=>a.id===id); if(!a
 
 function projectTile(project) { return `<article class="project-tile" data-project="${esc(project.code)}"><div class="card-kicker"><span>${esc(project.code)}</span>${statusBadge(project.status)}</div><strong>${esc(project.name)}</strong><small>${esc(project.stage)} · Manager ${esc(project.control?.manager || 'JARVIS')}</small><p>${esc(project.control?.target_outcome || project.summary)}</p><div class="progress-line"><i style="width:${project.progress}%"></i></div><small>${project.progress}% complete</small></article>`; }
 function renderProjects() { if (!state.data) return; $('#projectGrid').innerHTML=state.data.projects.map(projectTile).join(''); for(const tile of document.querySelectorAll('[data-project]')) tile.addEventListener('click',()=>openProject(tile.dataset.project)); }
-function openProject(code) { const project=state.data.projects.find(p=>p.code===code); if(!project)return; const control=project.control||{}; const timing=project.timing||{}; $('#projectDetail').hidden=false; $('#projectDetail').innerHTML=`<div class="panel-head"><div><span class="micro">PROJECT CONTROL</span><h3>${esc(project.name)}</h3><p>${esc(project.summary)}</p></div><strong>${project.progress}%</strong></div><div class="progress-line"><i style="width:${project.progress}%"></i></div><div class="project-detail-grid"><div class="detail-block"><h4>Target outcome</h4><p>${esc(control.target_outcome || 'Not set')}</p></div><div class="detail-block"><h4>Manager / next step</h4><p>${esc(control.manager || 'JARVIS')} · ${esc(control.next_step || 'Not set')}</p></div><div class="detail-block"><h4>Timeline</h4><p>Elapsed: ${timing.elapsedDays == null ? 'Unknown' : `${timing.elapsedDays} days`}<br>Deadline: ${control.deadline || 'Not set'}<br>Remaining: ${timing.remainingDays == null ? 'Not calculated' : `${timing.remainingDays} days`}</p></div><div class="detail-block"><h4>Blockers</h4>${(control.blockers||[]).map(x=>`<li>${esc(x)}</li>`).join('')||'<small class="muted">None recorded</small>'}</div><div class="detail-block"><h4>Enhancements</h4>${(control.enhancements||[]).map(x=>`<li>${esc(x)}</li>`).join('')||'<small class="muted">None recorded</small>'}</div><div class="detail-block"><h4>Roadmap</h4>${(control.roadmap||[]).map((x,i)=>`<li>${i+1}. ${esc(x)}</li>`).join('')||'<small class="muted">Roadmap not set</small>'}</div><div class="detail-block" style="grid-column:1/-1"><h4>Recent updates</h4>${project.updates.length?project.updates.map(u=>`<div class="update-row"><div><strong>${esc(u.title)}</strong><small>${esc(u.detail)} · ${formatTime(u.created_at)}</small></div><span>${esc(u.update_type)}</span></div>`).join(''):'<small class="muted">No updates recorded</small>'}</div></div>`; }
+function pwAgo(iso){const t=Date.parse(iso||'');if(!t)return 'time unknown';const m=Math.max(0,Math.round((Date.now()-t)/60000));return m<1?'just now':m<60?m+'m ago':m<1440?Math.round(m/60)+'h ago':Math.round(m/1440)+'d ago';}
+function pwSections(project){
+  const control=project.control||{};
+  const roadmap=Array.isArray(control.roadmap)&&control.roadmap.length?control.roadmap:['Scope','Evidence','Build','Launch'];
+  const pct=Number(project.progress)||0;
+  return roadmap.map((name,i)=>{
+    const done=pct>=(i+1)*(100/roadmap.length);
+    const active=!done&&pct>=(i)*(100/roadmap.length);
+    return {name,state:done?'recorded':active?'current':'not started'};
+  });
+}
+function pwAgents(project){
+  const agents=Array.isArray(state.data?.agents)?state.data.agents:[];
+  const jobs=(state.hermesState?.jobs||[]).filter(j=>String(j.project_code||'').toUpperCase()===String(project.code||'').toUpperCase());
+  return agents.map(a=>{
+    const mine=jobs.filter(j=>String(j.claimed_by||'').toLowerCase().includes(String(a.id||'').toLowerCase()));
+    const busy=mine.find(j=>/running|claimed|in_progress/i.test(String(j.status||'')));
+    return {id:a.id,name:a.name||a.id,role:String(a.agent_type||a.provider||'agent').replace(/-/g,' '),busy:Boolean(busy),doing:busy?(busy.title||'working'):'',last:(mine[0]||{}).updated_at||a.last_seen};
+  });
+}
+function pwNarration(project){
+  const code=String(project.code||'').toUpperCase();
+  const jobs=(state.hermesState?.jobs||[]).filter(j=>String(j.project_code||'').toUpperCase()===code)
+    .sort((a,b)=>String(b.updated_at||'').localeCompare(String(a.updated_at||''))).slice(0,4)
+    .map(j=>({t:'job',what:(j.title||'job'),meta:String(j.status||''),at:j.updated_at}));
+  const mems=(state.memoryEntries||[]).filter(m=>String(m.project_code||'').toUpperCase()===code).slice(0,2)
+    .map(m=>({t:'memory',what:String(m.title||'memory entry'),meta:String(m.memory_type||'note'),at:m.updated_at}));
+  const appr=(state.approvals||[]).filter(a=>String(a.project_code||'').toUpperCase()===code)
+    .map(a=>({t:'approval',what:String(a.title||'approval'),meta:'waiting on you',at:a.created_at}));
+  return [...appr,...jobs,...mems].sort((a,b)=>String(b.at||'').localeCompare(String(a.at||''))).slice(0,6);
+}
+function openProject(code){
+  const project=(state.data?.projects||[]).find(p=>p.code===code); if(!project) return;
+  const detail=document.querySelector('#projectDetail'); if(!detail) return;
+  const control=project.control||{}, timing=project.timing||{};
+  const esc2=(v)=>String(v==null?'':v).replace(/[<>&"]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c]));
+  const sections=pwSections(project), agents=pwAgents(project), narration=pwNarration(project);
+  const busy=agents.filter(a=>a.busy);
+  const n=Math.max(agents.length,1);
+  const heads=agents.map((a,i)=>`<div class="pw-head ${a.busy?'busy':'idle'}" style="--a:${(360/n)*i}deg" title="${esc2(a.name)} · ${esc2(a.role)}"><i></i><b>${esc2(String(a.name).slice(0,10))}</b></div>`).join('');
+  const sectionRows=sections.map((s,i)=>`<div class="pw-section ${s.state==='recorded'?'done':s.state==='current'?'current':''}"><span class="pw-idx">${String(i+1).padStart(2,'0')}</span><span class="pw-name">${esc2(s.name)}</span><span class="pw-state">${s.state}</span></div>`).join('');
+  const narr=narration.length?narration.map(x=>`<div class="ov-row"><span class="ov-name">${esc2(String(x.what).slice(0,58))}</span><span class="ov-meta">${esc2(x.meta)} · ${esc2(pwAgo(x.at))}</span></div>`).join(''):`<div class="ov-empty">No recorded activity for this project yet.</div>`;
+  const approvals=(state.approvals||[]).filter(a=>String(a.project_code||'').toUpperCase()===String(project.code).toUpperCase());
+  const blockers=Array.isArray(control.blockers)?control.blockers:[];
+  const pct=Number(project.progress)||0;
+  const doneCount=sections.filter(s=>s.state==='recorded').length;
+  detail.hidden=false;
+  detail.innerHTML=`
+  <div class="pw-head-bar"><div><span class="micro">PROJECT WORKSPACE</span><h3>${esc2(project.name)} <span class="pw-code">${esc2(project.code)}</span></h3><p>${esc2(control.target_outcome||project.summary||'')}</p></div><div class="pw-score"><b>${pct}%</b><span>roadmap recorded</span></div></div>
+  <div class="pw-grid">
+    <section class="pw-artifacts"><div class="ov-head"><h5>Artifacts</h5><span class="pw-sub">${doneCount} of ${sections.length} recorded</span></div>${sectionRows}</section>
+    <section class="pw-orbit-wrap"><div class="ov-head"><h5>Agents on this project</h5><span class="pw-sub">${busy.length} working · ${agents.length} assigned</span></div>
+      <div class="pw-orbit"><div class="pw-ring"></div><div class="pw-hub"><b>${busy.length}</b><span>working</span></div>${heads}</div>
+      ${busy.length?'':`<div class="ov-empty pw-propose">No agent is on a section right now. <button class="ov-start" type="button" id="pwAssign">assign an agent</button></div>`}
+    </section>
+    <section class="pw-report">
+      <div class="ov-head"><h5>Report</h5><span class="pw-sub">generated from live records</span></div>
+      <div class="pw-report-grid">
+        <article class="ov-block"><h5>Urgent</h5>${blockers.length?blockers.map(b=>`<div class="ov-row"><span class="ov-name">${esc2(String(b).slice(0,64))}</span></div>`).join(''):'<div class="ov-empty">No blocker recorded.</div>'}</article>
+        <article class="ov-block"><h5>Needs your approval</h5>${approvals.length?approvals.map(a=>`<div class="ov-row"><span class="ov-name">${esc2(a.title||'Approval')}</span><span class="ov-meta">${esc2(a.risk||'')}</span></div>`).join(''):'<div class="ov-empty">Nothing waiting on you.</div>'}</article>
+        <article class="ov-block"><h5>Required next</h5>${control.next_step?`<div class="ov-row"><span class="ov-name">${esc2(control.next_step)}</span></div>`:'<div class="ov-empty">Next step not recorded.</div>'}</article>
+        <article class="ov-block"><h5>Implemented</h5><div class="ov-row"><span class="ov-name">Evidence state</span><span class="ov-meta">${esc2(String(project.evidence_state||'unknown').replace(/_/g,' '))}</span></div><div class="ov-row"><span class="ov-name">Roadmap recorded</span><span class="ov-meta">${doneCount} / ${sections.length}</span></div></article>
+        <article class="ov-block"><h5>Strengths</h5><div class="ov-row"><span class="ov-name">Manager assigned</span><span class="ov-meta">${esc2(control.manager||'none')}</span></div><div class="ov-row"><span class="ov-name">Roadmap defined</span><span class="ov-meta">${sections.length} steps</span></div><div class="ov-row"><span class="ov-name">Running for</span><span class="ov-meta">${timing.elapsedDays==null?'not recorded':timing.elapsedDays+' days'}</span></div></article>
+        <article class="ov-block"><h5>Weaknesses</h5><div class="ov-row"><span class="ov-name">Blockers open</span><span class="ov-meta">${blockers.length}</span></div><div class="ov-row"><span class="ov-name">Evidence</span><span class="ov-meta">${esc2(String(project.evidence_state||'unknown').replace(/_/g,' '))}</span></div><div class="ov-row"><span class="ov-name">Deadline</span><span class="ov-meta">${control.deadline?esc2(control.deadline):'not set'}</span></div></article>
+      </div>
+    </section>
+    <section class="pw-live"><div class="ov-head"><h5>Live narration</h5><span class="pw-sub">last ${narration.length} events</span></div>${narr}</section>
+  </div>`;
+  const assign=detail.querySelector('#pwAssign');
+  if(assign) assign.addEventListener('click',()=>{document.querySelector('.nav-button[data-view="agents"]')?.click();});
+  detail.scrollIntoView({behavior:'smooth',block:'start'});
+}
 
 const macActions=[['open_terminal','Open Terminal','safe','Launch Terminal'],['cursor_status','Cursor status','safe','Check Cursor Agent login'],['cursor_open','Open in Cursor','safe','Open the JARVIS workspace'],['cursor_agent','Cursor plan','danger','Run a read-only Cursor plan'],['remote_desktop_device','Remote Desktop','safe','Verify linked RDC device'],['disk_inventory','Disk inventory','safe','Measure home folders'],['list_files','List Desktop','safe','Inspect Desktop files'],['arrange_photos','Arrange photos','review','Organize Pictures by month'],['clean_temp_files','Clean cache','danger','Delete old cache files'],['trash_file','Move to Trash','danger','Requires owner approval']];
 function renderMac(){if(!state.data)return;const bridge=state.data.macBridge;$('#macBridgeStatus').textContent=bridge.status==='online'?'CONNECTED':'NOT CONNECTED';$('#macBridgeStatus').className=`status ${bridge.status==='online'?'completed':'failed'}`;$('#macActions').innerHTML=macActions.map(([action,label,risk,detail])=>`<button class="mac-action ${risk}" data-mac-action="${action}"><strong>${label}</strong><small>${risk.toUpperCase()} · ${detail}</small></button>`).join('');for(const b of document.querySelectorAll('[data-mac-action]'))b.addEventListener('click',()=>requestMacJob(b.dataset.macAction));const jobs=state.data.macBridge?.jobs||[];$('#macJobs').innerHTML=jobs.length?jobs.map(j=>`<div class="system-row"><div><strong>${esc(j.action)}</strong><small>${esc(j.risk)} · ${esc(j.status)} · ${formatTime(j.created_at)}</small></div>${j.status==='awaiting_approval'?`<button class="holo-button primary" data-approve-mac="${esc(j.id)}">APPROVE</button>`:statusBadge(j.status)}</div>`).join(''):'<div class="empty-state">No Mac jobs yet.</div>';for(const b of document.querySelectorAll('[data-approve-mac]'))b.addEventListener('click',()=>approveMacJob(b.dataset.approveMac));}
@@ -656,7 +739,7 @@ function renderRepositories(){const data=state.repositories?.repositories||[];$(
 function renderVentureRepositories(){const node=$('#ventureRepositoryList');if(!node)return;const data=state.ventureRepositories||[];$('#ventureRepoCount').textContent=`${data.length} REPOSITORIES`;node.innerHTML=data.length?data.map(repo=>`<div class="system-row"><div><strong>${esc(repo.repo_full_name)}</strong><small>${esc(repo.business_scope)} · ${esc(repo.visibility)} · ${esc(repo.handover_status)}${repo.local_path?` · ${esc(repo.local_path)}`:' · remote only'}</small><small>${esc(repo.role)}</small></div><span class="pill ${repo.local_path?'':'off'}">${repo.local_path?'LOCAL':'REMOTE'}</span></div>`).join(''):'<div class="empty-state">No repository registry imported.</div>';}
 function renderHermes(){const node=$('#hermesBridgeStatus');if(!node)return;const data=state.hermesState||{};const bridge=data.bridge||{};const online=bridge.last_seen&&Date.now()-new Date(bridge.last_seen).getTime()<60000&&bridge.gateway_status==='online';node.textContent=online?'CONNECTED':'NOT CONNECTED';node.className=`status ${online?'completed':'failed'}`;$('#hermesProfile').textContent=`${bridge.profile||'default'} · ${online?`last seen ${formatTime(bridge.last_seen)}`:'waiting for Mac bridge'}`;$('#hermesGateway').textContent=(bridge.gateway_status||'offline').toUpperCase();$('#hermesGateway').className=`pill ${online?'':'off'}`;const jobs=data.jobs||[];$('#hermesJobs').innerHTML=jobs.length?jobs.slice(0,20).map(job=>`<div class="system-row"><div><strong>${esc(job.title)}</strong><small>${esc(job.project_code)} · ${esc(job.risk)} · ${esc((job.toolsets||[]).join(', '))} · ${formatTime(job.created_at)}</small>${job.result?`<small>${esc(String(job.result).slice(0,260))}</small>`:''}</div>${statusBadge(job.status)}</div>`).join(''):'<div class="empty-state">No Hermes jobs yet.</div>';}
 function renderMemory(){const list=$('#memorySearchResults');if(!list)return;const data=state.memoryEntries||[];$('#memoryCount').textContent=`${data.length} ENTRIES`;list.innerHTML=data.length?data.map(item=>`<div class="system-row"><div><strong>${esc(item.title)}</strong><small>${esc(item.project_code)} · ${esc(item.agent_id)} · ${esc(item.confidence)} · ${formatTime(item.updated_at)}</small><small>${esc(String(item.content).slice(0,320))}</small></div><span class="pill">${esc(item.memory_type)}</span></div>`).join(''):'<div class="empty-state">No shared memory entries found.</div>';}
-async function loadData(){const [data,settings,ollamaStatus,telegramStatus,nousStatus,agentRingStatus,githubStatus,repositories,ventureRepositories,hermesData,memoryData,approvalData,accountData]=await Promise.all([api('/v1/agents-projects/state'),api('/v1/settings'),api('/v1/providers/ollama/status'),api('/v1/providers/telegram/status'),api('/v1/providers/nous/status'),api('/v1/agent-ring'),api('/v1/providers/github/status'),api('/v1/repositories'),api('/v1/venture/repositories'),api('/v1/hermes/state'),api('/v1/memory?project_code=STUDIO'),api('/v1/approvals'),api('/v1/account-connections')]);state.data=data;state.settings=settings;state.ollamaStatus=ollamaStatus;state.telegramStatus=telegramStatus;state.nousStatus=nousStatus;state.agentRingStatus=agentRingStatus;state.githubStatus=githubStatus;state.repositories=repositories;state.ventureRepositories=ventureRepositories.repositories||[];state.hermesState=hermesData;state.memoryEntries=memoryData.memories||[];state.approvals=approvalData.pending||[];state.accountConnections=accountData.accounts||[];renderRepositories();renderVentureRepositories();renderHermes();renderMemory();renderGithubStatus();renderApprovals();renderAccountConnections();renderOverview();loadProviderKeys().catch(()=>null);loadSecurityScope().catch(()=>null);loadTwilioStatus().catch(()=>null);loadFaceTimeStatus().catch(()=>null);loadCharacters().catch(()=>null);loadPasswordStatus().catch(()=>null);Promise.all([loadStatus(),loadElevenStatus(),loadFactoryData()]).catch(()=>null);}
+async function loadData(){const [data,settings,ollamaStatus,telegramStatus,nousStatus,agentRingStatus,githubStatus,repositories,ventureRepositories,hermesData,memoryData,approvalData,accountData]=await Promise.all([api('/v1/agents-projects/state'),api('/v1/settings'),api('/v1/providers/ollama/status'),api('/v1/providers/telegram/status'),api('/v1/providers/nous/status'),api('/v1/agent-ring'),api('/v1/providers/github/status'),api('/v1/repositories'),api('/v1/venture/repositories'),api('/v1/hermes/state'),api('/v1/memory?project_code=STUDIO').catch(()=>({memories:[]})),api('/v1/approvals'),api('/v1/account-connections')]);state.data=data;state.settings=settings;state.ollamaStatus=ollamaStatus;state.telegramStatus=telegramStatus;state.nousStatus=nousStatus;state.agentRingStatus=agentRingStatus;state.githubStatus=githubStatus;state.repositories=repositories;state.ventureRepositories=ventureRepositories.repositories||[];state.hermesState=hermesData;state.memoryEntries=memoryData.memories||[];state.approvals=approvalData.pending||[];state.accountConnections=accountData.accounts||[];renderRepositories();renderVentureRepositories();renderHermes();renderMemory();renderGithubStatus();renderApprovals();renderAccountConnections();renderOverview();loadProviderKeys().catch(()=>null);loadSecurityScope().catch(()=>null);loadTwilioStatus().catch(()=>null);loadFaceTimeStatus().catch(()=>null);loadCharacters().catch(()=>null);loadPasswordStatus().catch(()=>null);Promise.all([loadStatus(),loadElevenStatus(),loadFactoryData()]).catch(()=>null);}
 
 async function loadModels(force=false){try{const data=await api(`/v1/models${force?'?refresh=1':''}`);state.allModels=data.models;const providerFilter=$('#providerFilter');const providers=[...new Set(data.models.map(m=>m.provider))].sort();
 if(!providerFilter.options.length||providerFilter.dataset.all!=='1'){providerFilter.dataset.all='1';providerFilter.innerHTML='<option value="all">ALL PROVIDERS</option>'+providers.map(p=>`<option value="${esc(p)}">${esc(p.toUpperCase())}</option>`).join('');}
@@ -681,15 +764,15 @@ function updateHologram(text){
 async function loadChat(){const data=await api('/v1/chat/latest');state.conversationId=data.conversation?.id||null;state.chatMessages=data.messages||[];renderChat();const last=[...state.chatMessages].reverse().find(m=>m.role==='assistant');updateHologram(last?.content||'');}
 
 async function loadSessions(){try{const data=await api('/v1/conversations');state.sessions=data.conversations||[];renderSessions();}catch(err){console.error('sessions',err);}}
-function renderSessions(){const list=$('#chatSessionList');if(!list)return;const sessions=state.sessions||[];list.innerHTML=sessions.length?sessions.map(s=>`<button class="chat-session${s.id===state.conversationId?' active':''}" type="button" data-session-id="${esc(s.id)}"><strong>${esc(s.title||'Untitled')}</strong><small>${esc(s.message_count||0)} msgs · ${esc(formatTime(s.updated_at))}</small></button>`).join(''):'<p class="muted">No sessions yet.</p>';}
+function renderSessions(){const list=$('#chatSessionList');if(!list)return;const sessions=state.sessions||[];list.innerHTML=sessions.length?sessions.map(s=>`<button class="chat-session${s.id===state.conversationId?' active':''}" type="button" data-session-id="${esc(s.id)}"><strong>${esc(s.title||'Untitled')}</strong><small>${esc(s.message_count||0)} msgs · ${esc(formatTime(s.updated_at))} · ${esc(s.project_code||'no project')}</small></button>`).join(''):'<p class="muted">No sessions yet.</p>';}
 async function openSession(id){try{const data=await api('/v1/conversations/'+encodeURIComponent(id));state.conversationId=data.conversation?.id||null;state.chatMessages=data.messages||[];renderChat();renderSessions();const last=[...state.chatMessages].reverse().find(m=>m.role==='assistant');updateHologram(last?.content||'');}catch(err){toast('Could not open session: '+err.message);}}
-function startNewChat(){state.conversationId=null;state.chatMessages=[];renderChat();renderSessions();updateHologram('');const input=$('#chatInput');if(input)input.focus();toast('New chat started');}
+function startNewChat(opts){state.conversationId=null;state.chatMessages=[];renderChat();renderSessions();updateHologram('');const input=$('#chatInput');if(input)input.focus();if(!(opts&&opts.quiet))toast('New chat started');}
 function installChatSessions(){const body=document.querySelector('#chatConsole .intelligence-body');const header=body?.querySelector('.mini-chat-head');if(!body||!header||$('#chatSessions'))return;const panel=document.createElement('div');panel.id='chatSessions';panel.className='chat-sessions';panel.innerHTML='<div class="chat-sessions-head"><span class="micro">SESSIONS</span><button id="newChat" class="mini-icon" type="button" title="New chat" aria-label="Start a new chat">＋</button></div><div id="chatSessionList" class="chat-session-list"></div>';header.insertAdjacentElement('afterend',panel);$('#newChat').addEventListener('click',startNewChat);$('#chatSessionList').addEventListener('click',(event)=>{const button=event.target.closest('button[data-session-id]');if(button)openSession(button.dataset.sessionId);});loadSessions();}
 let sharedAudioContext=null;
 function ensureAudioContext(){
   const AudioContextClass=window.AudioContext||window.webkitAudioContext;
   if(!AudioContextClass) return null;
-  if(!sharedAudioContext){
+  if(!sharedAudioContext||sharedAudioContext.state==='closed'){
     sharedAudioContext=new AudioContextClass();
     try{const buffer=sharedAudioContext.createBuffer(1,1,22050);const source=sharedAudioContext.createBufferSource();source.buffer=buffer;source.connect(sharedAudioContext.destination);source.start(0);}catch{}
   }
@@ -706,7 +789,8 @@ async function playJarvisAudio(blob,finish){
   if(!blob?.size)throw new Error('The speech response was empty');
   const mediaType=blob.type||'audio/mpeg';
   const context=ensureAudioContext();
-  if(context){
+  if(context&&context.state!=='running'){try{await context.resume();}catch(e){}}
+  if(context&&context.state==='running'){
     try{
       const decoded=await context.decodeAudioData((await blob.arrayBuffer()).slice(0));
       const source=context.createBufferSource();source.buffer=decoded;const analyser=context.createAnalyser();analyser.fftSize=1024;source.connect(analyser);analyser.connect(context.destination);state.voiceAnalyser=analyser;
@@ -720,7 +804,20 @@ async function playJarvisAudio(blob,finish){
   }
   state.voiceAudioUrl=URL.createObjectURL(blob);
   const audio=new Audio();audio.preload='auto';audio.src=state.voiceAudioUrl;audio.hidden=true;document.body.appendChild(audio);state.voiceAudio=audio;
-  audio.onplay=()=>{document.body.classList.add('jarvis-speaking');startLocalMouth();renderSoundState();};
+  audio.onplay=()=>{
+    document.body.classList.add('jarvis-speaking');renderSoundState();
+    /* the element cannot feed an analyser while the context is suspended, so the mouth
+       follows the real playback position of this audio, not a fixed timer */
+    stopMouthAnimation();
+    const dur=Number.isFinite(audio.duration)&&audio.duration>0?audio.duration:0;
+    const started=Date.now();
+    mouthLocalTimer=setInterval(()=>{
+      const t=dur?Math.min(1,(Date.now()-started)/1000/dur):((Date.now()-started)/1000)%1;
+      const env=Math.sin(Math.PI*Math.min(1,Math.max(0,t)));
+      const lvl=Math.max(0,Math.min(1,env*(0.45+Math.abs(Math.sin(t*46)) *0.55)));
+      setMouthLevel(lvl);
+    },70);
+  };
   audio.onended=audio.onerror=()=>{stopMouthAnimation();finish();audio.remove();if(state.voiceAudioUrl){URL.revokeObjectURL(state.voiceAudioUrl);state.voiceAudioUrl=null;}};
   await new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>reject(new Error('Audio loading timed out')),8000);
@@ -746,14 +843,36 @@ function speakWithLocalVoice(text,finish,onFailure){
   utterance.onerror=(event)=>{console.warn('[JARVIS local voice] error',event.error);stopMouthAnimation();if(['interrupted','canceled'].includes(event.error)){finish();return;}onFailure?.(new Error(event.error||'local playback failed'));};
   synth.speak(utterance);
 }
+/* what the app actually did with its voice, readable from the page */
+window.__voiceLog = window.__voiceLog || [];
+function voiceLog(entry) { try { window.__voiceLog.push(Object.assign({ at: new Date().toISOString() }, entry)); if (window.__voiceLog.length > 60) window.__voiceLog.shift(); } catch (e) {} }
 let mouthLoopCancel=null;let mouthLocalTimer=null;
-function setMouthLevel(value){document.body.style.setProperty('--mouth',String(Math.max(0,Math.min(1,Number(value)||0)).toFixed(3)));}
+function setMouthLevel(value){try{if(typeof window.harlyMouth==='function')window.harlyMouth(value);}catch(e){}document.body.style.setProperty('--mouth',String(Math.max(0,Math.min(1,Number(value)||0)).toFixed(3)));}
 function stopMouthAnimation(){if(mouthLoopCancel){try{mouthLoopCancel();}catch{}}mouthLoopCancel=null;if(mouthLocalTimer){clearInterval(mouthLocalTimer);mouthLocalTimer=null;}setMouthLevel(0);}
 function startAnalyserMouth(analyser){stopMouthAnimation();const data=new Uint8Array(analyser.fftSize);let smoothed=0;let frame=0;const tick=()=>{analyser.getByteTimeDomainData(data);let sum=0;for(const sample of data){const x=(sample-128)/128;sum+=x*x;}const rms=Math.sqrt(sum/data.length);const target=Math.min(1,rms*6);smoothed=smoothed*.6+target*.4;setMouthLevel(smoothed);frame=requestAnimationFrame(tick);};frame=requestAnimationFrame(tick);mouthLoopCancel=()=>cancelAnimationFrame(frame);}
 function startLocalMouth(){stopMouthAnimation();let phase=0;mouthLocalTimer=setInterval(()=>{phase+=.55;setMouthLevel(Math.min(.92,.22+Math.abs(Math.sin(phase))*.55+Math.random()*.12));},70);}
+/* nothing Jarvis says aloud may exist only as audio: every spoken line is also written */
+function writeSpokenText(text){
+  try{
+    const clean=String(text||'').replace(/[`*#_>]/g,'').replace(/\s+/g,' ').trim();
+    if(!clean) return;
+    const list=state.chatMessages||[];
+    const last=[...list].reverse().find(m=>m&&m.role==='assistant');
+    const norm=v=>String(v||'').replace(/[`*#_>]/g,'').replace(/\s+/g,' ').trim().slice(0,120);
+    if(last&&norm(last.content)===norm(clean)) return;
+    state.chatMessages.push({role:'assistant',content:clean,created_at:new Date().toISOString()});
+    renderChat();
+  }catch(e){}
+}
 async function speak(text){
-  if(state.muted||state.voiceSession||!text)return;
+  if(state.muted||!text)return;
+  /* never two voices: stop whatever is playing before this one starts */
+  try{ state.voiceAudioSource?.stop(); }catch(e){}
+  try{ state.voiceAudio?.pause(); }catch(e){}
+  try{ window.speechSynthesis?.cancel(); }catch(e){}
+  stopMouthAnimation();
   if(localStorage.getItem('jarvis_speak_replies_v2')==='0')return;
+  writeSpokenText(text);
   const resumeWake=state.wakeArmed;
   if(resumeWake)stopWakeWord(false);
   let finished=false;
@@ -762,21 +881,24 @@ async function speak(text){
     if((resumeWake||state.rearmAfterVoice||state.autoWake)&&!state.voiceSession)setTimeout(()=>{if(!state.voiceSession&&!state.wakeArmed)armWakeWord();state.rearmAfterVoice=false;},900);
     if(state.voiceLoop&&!state.voiceSession)setTimeout(()=>{if(state.voiceLoop&&!state.voiceSession&&!voiceTurnTranscribing&&!(voiceTurnRecorder&&voiceTurnRecorder.state!=='inactive'))startVoiceTurn();},600);
   };
-  const paidVoiceEnabled=state.settings?.settings?.voice?.enabled===true&&state.elevenStatus?.ready;
+  const elevenVoiceEnabled=state.settings?.settings?.voice?.enabled===true&&state.elevenStatus?.ready;
   const engine=state.settings?.settings?.voice?.provider||'browser';
   const useElevenLabs=async()=>{
-    if(engine==='elevenlabs'&&!paidVoiceEnabled){finish();toast('ElevenLabs is not ready — select a free engine');return;}
+    if(engine==='elevenlabs'&&!elevenVoiceEnabled){finish();toast('ElevenLabs is not ready — select a free engine');return;}
     try{
     try{state.voiceAudioSource?.stop();}catch{}try{state.voiceAudioContext?.close();}catch{}
     state.voiceAudioContext=null;state.voiceAudioSource=null;state.voiceAudio?.pause();if(state.voiceAudioUrl)URL.revokeObjectURL(state.voiceAudioUrl);
     const spoken=String(text).replace(/[`*#_>]/g,'').replace(/\s+/g,' ').trim().slice(0,2000);
+    voiceLog({ step: 'request', chars: spoken.length, engine });
     const response=await fetch('/v1/voice/speak',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({text:spoken})});
-    if(!response.ok){const body=await response.json().catch(()=>({}));throw new Error(body.error||`HTTP ${response.status}`);}
-    await playJarvisAudio(await response.blob(),finish);
+    if(!response.ok){const body=await response.json().catch(()=>({}));voiceLog({ step: 'failed', status: response.status, error: body.error || null });throw new Error(body.error||`HTTP ${response.status}`);}
+    const audioBlob=await response.blob();
+    voiceLog({ step: 'audio', bytes: audioBlob.size, type: audioBlob.type, voice: response.headers.get('x-jarvis-voice-id') });
+    await playJarvisAudio(audioBlob,finish);
     }catch(error){console.error(error);finish();toast(`Voice engine: ${error.message}`);}
   };
   if(engine==='browser'){speakWithLocalVoice(text,finish,()=>useElevenLabs());return;}
-  if(engine==='elevenlabs'&&!paidVoiceEnabled){speakWithLocalVoice(text,finish,()=>{finish();toast('ElevenLabs is not ready');});return;}
+  if(engine==='elevenlabs'&&!elevenVoiceEnabled){speakWithLocalVoice(text,finish,()=>{finish();toast('ElevenLabs is not ready');});return;}
   useElevenLabs();
 }
 let voiceTurnRecognition=null;
@@ -865,7 +987,14 @@ async function startVoiceTurn(){
   }
   startBrowserSpeechTurn();
 }
-async function sendChat(){const input=$('#chatInput'),message=input.value.trim();if(!message&&!state.imageData)return;state.chatMessages.push({role:'assistant',content:'JARVIS is processing…',created_at:new Date().toISOString()});renderChat();document.body.classList.add('jarvis-thinking');input.disabled=true;try{const result=await api('/v1/chat',{method:'POST',body:JSON.stringify({conversation_id:state.conversationId,message:message||'Analyze the attached image.',image_data_url:state.imageData,image_name:state.imageName})});state.conversationId=result.conversationId;input.value='';clearImage();await loadChat();loadSessions();$('#chatProvider').textContent=result.providerUsed.toUpperCase();document.body.classList.remove('jarvis-thinking');updateHologram(result.message.content);speak(result.message.content);}catch(e){document.body.classList.remove('jarvis-thinking');state.chatMessages=state.chatMessages.filter(m=>!m.content.includes('processing'));state.chatMessages.push({role:'assistant',content:`Request failed: ${e.message}`,created_at:new Date().toISOString()});renderChat();}finally{input.disabled=false;input.focus();}}
+async function sendChat(){const input=$('#chatInput'),message=input.value.trim();if(!message&&!state.imageData)return;
+  /* one send, one reply: ignore a second submit (Enter plus click, or a double tap) */
+  if(state.sending)return; state.sending=true;
+  /* the message appears the instant he sends it, before any server answer */
+  try{state.chatMessages.push({role:'user',content:message||'Analyze the attached image.',created_at:new Date().toISOString()});input.value='';renderChat();}catch(e){}
+  /* the reply is spoken seconds later: open the audio context inside this click, not after the await */
+  try{const ctx=ensureAudioContext();if(ctx&&ctx.state==='suspended'){ctx.resume().catch(()=>{});}}catch(e){}
+  state.chatMessages.push({role:'assistant',content:'JARVIS is processing…',created_at:new Date().toISOString()});renderChat();document.body.classList.add('jarvis-thinking');input.disabled=true;try{const result=await window.__streamChat({conversation_id:state.conversationId,message:message||'Analyze the attached image.',image_data_url:state.imageData,image_name:state.imageName});state.conversationId=result.conversationId;input.value='';clearImage();await loadChat();loadSessions();$('#chatProvider').textContent=result.providerUsed.toUpperCase();document.body.classList.remove('jarvis-thinking');updateHologram(result.message.content);speak(result.message.content);}catch(e){document.body.classList.remove('jarvis-thinking');state.chatMessages=state.chatMessages.filter(m=>!m.content.includes('processing'));state.chatMessages.push({role:'assistant',content:`Request failed: ${e.message}`,created_at:new Date().toISOString()});renderChat();}finally{input.disabled=false;input.focus();state.sending=false;}}
 function setListening(value){state.listening=value;$('#micButton').setAttribute('aria-pressed',String(value));document.body.classList.toggle('jarvis-listening',value);renderSoundState();}
 function stopWakeWord(clearIntent=true){
   clearTimeout(state.wakeRestartTimer);state.wakeRestartTimer=null;state.wakeArmed=false;
@@ -919,18 +1048,6 @@ function toggleMicMute(){
   if(!state.micMuted)maybeAutoArmWake();
 }
 async function stopLiveVoice(){try{await state.voiceSession?.endSession()}catch{}state.voiceSession=null;try{state.voiceAudioSource?.stop();}catch{}try{state.voiceAudioContext?.close();}catch{}state.voiceAudioSource=null;state.voiceAudioContext=null;state.voiceAudio?.pause();stopAudioMeter();document.body.classList.remove('jarvis-listening','jarvis-speaking','jarvis-thinking');$('#micButton').setAttribute('aria-pressed','false');renderSoundState();}
-async function startElevenVoice(initialRequest=''){
-  if(!initialRequest){await startVoiceTurn();return;}
-  if(state.voiceSession){await stopLiveVoice();toast('Voice session ended');return;}
-  if(!state.elevenStatus?.ready){toast('ElevenLabs is not configured or failed authentication');return;}
-  stopWakeWord(false);
-  try{
-    const session=await api('/v1/voice/session',{method:'POST',body:'{}'});
-    const { Conversation }=await import('/vendor/elevenlabs-client.js');
-    $('#micButton').setAttribute('aria-pressed','true');
-    state.voiceSession=await Conversation.startSession({signedUrl:session.signed_url,workletPaths:{rawAudioProcessor:'/vendor/worklets/rawAudioProcessor.js',audioConcatProcessor:'/vendor/worklets/audioConcatProcessor.js'},clientTools:{ask_jarvis:async({message})=>{const request=String(message||'').trim();if(!request)return 'Please repeat the request.';const result=await api('/v1/chat',{method:'POST',body:JSON.stringify({conversation_id:state.conversationId,message:request})});state.conversationId=result.conversationId;await loadChat();return result.message.content;}},onConnect:()=>{state.voiceSession?.setVolume?.({volume:state.muted?0:1});document.body.classList.add('jarvis-listening');startAudioMeter();renderSoundState();if(initialRequest)setTimeout(()=>{try{state.voiceSession?.sendUserMessage(initialRequest);}catch{}},250);toast(initialRequest?'JARVIS is answering':'ElevenLabs voice connected');setTimeout(()=>stopLiveVoice(),Number(session.session_max_seconds||300)*1000);},onDisconnect:()=>{state.voiceSession=null;stopAudioMeter();document.body.classList.remove('jarvis-listening','jarvis-speaking','jarvis-thinking');$('#micButton').setAttribute('aria-pressed','false');renderSoundState();if(state.rearmAfterVoice||state.autoWake)setTimeout(()=>maybeAutoArmWake(),900);},onModeChange:({mode})=>{setListening(mode==='listening');document.body.classList.toggle('jarvis-speaking',mode==='speaking');renderSoundState();},onError:(error)=>{console.error(error);toast('ElevenLabs voice connection failed');stopLiveVoice();}});
-  }catch(e){await stopLiveVoice();if(/daily limit|agent.*limit|reached/i.test(e.message)){toast('Live voice quota reached — switching to voice turn fallback');startVoiceTurn();}else toast(`Voice: ${e.message}`);}
-}
 
 installAudioControls();installClaudeControls();installHermesControls();installAgentFactory();installRepositoryRegistry();installGithubControls();installProviderKeyControls();installTwilioControls();installFaceTimeControls();installCharacterControls();installPasswordControls();installControlSurfaces();installPresenceLipSync();installChatPresence();installChatSessions();installSpeakToggle();installHandsFreeControl();installNavigationIA();installOverviewControls();installCollapsibleWidgets();
 $('#loginForm').addEventListener('submit',async(e)=>{e.preventDefault();try{const response=await fetch('/v1/session',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({password:$('#token').value,remember:$('#rememberDevice')?.checked!==false})});const body=await response.json().catch(()=>({}));if(!response.ok)throw new Error(body.error||`Login failed (${response.status})`);$('#token').value='';await bootstrap();}catch(err){$('#loginError').textContent=err.message;}});
@@ -1024,7 +1141,13 @@ document.addEventListener('click',async(e)=>{
   if(verify){verify.disabled=true;verify.textContent='VERIFYING…';try{await api(`/v1/account-connections/${encodeURIComponent(verify.dataset.accountVerify)}/confirm`,{method:'POST',body:'{}'});toast('Independent browser verification queued');await loadData();}catch(err){toast(err.message);verify.disabled=false;verify.textContent='VERIFY LOGIN';}}
 });
 function updateClock(){const now=new Date();$('#clock').textContent=new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false,timeZone:'Africa/Cairo'}).format(now);$('#dateDisplay').textContent=new Intl.DateTimeFormat('en-GB',{weekday:'short',day:'2-digit',month:'short',year:'numeric',timeZone:'Africa/Cairo'}).format(now);}
-async function bootstrap(){try{await Promise.all([loadData(),loadModels(),loadChat()]);showApp();scheduleGreeting();if(localStorage.getItem('jarvis_speak_replies_v2')===null)localStorage.setItem('jarvis_speak_replies_v2','1');const locked=localStorage.getItem('jarvis_wallpaper_locked')==='1';document.body.classList.toggle('wallpaper-locked',locked);applyWallpaperMotion(localStorage.getItem('jarvis_wallpaper_motion')||'off');renderHologramState();}catch(e){showLogin();}}
+async function bootstrap(){
+  const results=await Promise.allSettled([loadData(),loadModels(),loadChat()]);
+  const failures=results.filter(r=>r.status==='rejected');
+  const unauthorised=failures.some(r=>/Session required|401/.test(String((r.reason&&r.reason.message)||r.reason||'')));
+  if(unauthorised){showLogin();return;}
+  failures.forEach(r=>console.error('JARVIS loader failed:',(r.reason&&r.reason.message)||r.reason));
+  try{showApp();scheduleGreeting();if(localStorage.getItem('jarvis_speak_replies_v2')===null)localStorage.setItem('jarvis_speak_replies_v2','1');const locked=localStorage.getItem('jarvis_wallpaper_locked')==='1';document.body.classList.toggle('wallpaper-locked',locked);applyWallpaperMotion(localStorage.getItem('jarvis_wallpaper_motion')||'off');renderHologramState();}catch(e){console.error('JARVIS bootstrap post-load failed:',(e&&e.message)||e);showApp();}}
 updateClock();setInterval(updateClock,1000);setInterval(()=>{if(!$('#shell').hidden)loadData().catch(()=>{})},15000);bootstrap();
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')maybeAutoArmWake();});
 setInterval(()=>{if(!$('#shell').hidden)loadClaudeState().catch(()=>{});},15000);
@@ -1049,3 +1172,496 @@ async function installVoiceWarmState(){
   paint(false);
 }
 setTimeout(installVoiceWarmState,1200);
+
+/* The v2 shell drives continuous voice through this hook, so the shell never
+   has to guess at internals: one switch, one stop, and an honest state. */
+window.__jarvisVoice = {
+  isLoop: () => Boolean(state.voiceLoop),
+  hasConversation: () => Boolean(state.conversationId),
+  state: () => ({
+    loop: Boolean(state.voiceLoop),
+    listening: Boolean(state.listening),
+    transcribing: Boolean(voiceTurnTranscribing),
+    speaking: document.body.classList.contains("jarvis-speaking")
+  }),
+  start: () => {
+    state.voiceLoop = true;
+    if (!state.voiceSession && !voiceTurnTranscribing && !(voiceTurnRecorder && voiceTurnRecorder.state !== "inactive")) startVoiceTurn();
+  },
+  stop: () => {
+    state.voiceLoop = false;
+    state.rearmAfterVoice = false;
+    try { if (voiceTurnRecorder && voiceTurnRecorder.state !== "inactive") stopVoiceTurnRecording(false); } catch (e) {}
+    try { if (voiceTurnRecognition) voiceTurnRecognition.stop(); } catch (e) {}
+    if (state.voiceSession) { try { stopLiveVoice(); } catch (e) {} }
+    document.body.classList.remove("jarvis-listening");
+    setListening(false);
+  }
+};
+
+
+/* Streamed chat. The page shows tokens as they arrive instead of a still screen,
+   and it reports the first-token time in the chat status line. If the stream is
+   refused or the route is not local, it falls back to the ordinary endpoint. */
+window.__streamChat = async function (body) {
+  const placeholder = () => {
+    const list = state.chatMessages || [];
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (list[i] && list[i].role === 'assistant') return list[i];
+    }
+    return null;
+  };
+  let response;
+  try {
+    response = await fetch('/v1/chat/stream', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+      body: JSON.stringify(body)
+    });
+  } catch (e) {
+    return api('/v1/chat', { method: 'POST', body: JSON.stringify(body) });
+  }
+  if (!response.ok || !response.body || !(response.headers.get('content-type') || '').includes('text/event-stream')) {
+    return api('/v1/chat', { method: 'POST', body: JSON.stringify(body) });
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let text = '';
+  let conversationId = body.conversation_id || null;
+  let providerUsed = '';
+  let firstTokenMs = null;
+  let fallback = false;
+  let lastPaint = 0;
+  const status = document.getElementById('chatStatus');
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let cut;
+    while ((cut = buffer.indexOf('\n\n')) >= 0) {
+      const raw = buffer.slice(0, cut).trim();
+      buffer = buffer.slice(cut + 2);
+      if (!raw.startsWith('data:')) continue;
+      let evt; try { evt = JSON.parse(raw.slice(5).trim()); } catch (e) { continue; }
+      if (evt.event === 'open') { conversationId = evt.conversationId || conversationId; providerUsed = (evt.provider || '') + ':' + (evt.model || ''); }
+      if (evt.event === 'fallback') { fallback = true; }
+      if (evt.event === 'first') {
+        firstTokenMs = evt.ms;
+        if (status) status.textContent = 'STREAMING · FIRST TOKEN ' + (evt.ms / 1000).toFixed(1) + 'S';
+      }
+      if (evt.event === 'tool' && status) status.textContent = 'RUNNING ' + String(evt.name || 'tool').toUpperCase();
+      if (evt.event === 'delta') {
+        text += evt.text || '';
+        const now = Date.now();
+        if (now - lastPaint > 120) {
+          lastPaint = now;
+          const bubble = placeholder();
+          if (bubble) { bubble.content = text; renderChat(); }
+        }
+      }
+      if (evt.event === 'done') { providerUsed = evt.providerUsed || providerUsed; }
+      if (evt.event === 'error' && status) status.textContent = 'STREAM ERROR · ' + String(evt.error || '');
+    }
+  }
+  if (fallback || !text.trim()) {
+    /* the stream already opened a conversation; reuse it instead of creating an empty twin */
+    if (conversationId) body.conversation_id = conversationId;
+    return api('/v1/chat', { method: 'POST', body: JSON.stringify(body) });
+  }
+  if (status) status.textContent = 'TEXT · IMAGE · VOICE';
+  return { conversationId, providerUsed, message: { content: text } };
+};
+
+/* Overview skeleton: five compact blocks. Every figure is real or says it cannot be read. */
+async function renderOverviewGrid(){
+  const host=document.querySelector('#overviewGrid'); if(!host) return;
+  let d=state.data||{};
+  if(!Array.isArray(d.agents)||!d.agents.length){
+    try{ const rr=await fetch('/v1/agents-projects/state',{credentials:'same-origin'}); if(rr.ok) d=await rr.json(); }catch(e){}
+  }
+  const agents=Array.isArray(d.agents)?d.agents:[];
+  const runs=Array.isArray(d.runs)?d.runs:[];
+  const projects=Array.isArray(d.projects)?d.projects:[];
+  const approvals=Array.isArray(state.approvals)?state.approvals:[];
+  const hermes=state.hermesState||{}; const jobs=Array.isArray(hermes.jobs)?hermes.jobs:[];
+  const esc=(v)=>String(v==null?'':v).replace(/[<>&"]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c]));
+  const now=Date.now();
+  const ago=(iso)=>{ const t=Date.parse(iso||''); if(!t) return ''; const m=Math.max(0,Math.round((now-t)/60000)); return m<1?'just now':m<60?m+'m ago':m<1440?Math.round(m/60)+'h ago':Math.round(m/1440)+'d ago'; };
+  const st=(s)=>String(s||'').toLowerCase();
+  const isRun=s=>/^(running|claimed|in_progress|working|leased)$/.test(st(s));
+  const isPend=s=>/^(queued|pending|awaiting|scheduled|blocked)$/.test(st(s));
+  const isFail=s=>/^(failed|error|errored|cancelled)$/.test(st(s));
+  const isDone=s=>/^(succeeded|completed|done|ok)$/.test(st(s));
+  const running=jobs.filter(j=>isRun(j.status)).length+runs.filter(r=>isRun(r.status)).length;
+  const pending=jobs.filter(j=>isPend(j.status)).length;
+  const failed=jobs.filter(j=>isFail(j.status)).length+runs.filter(r=>isFail(r.status)).length;
+  const done=jobs.filter(j=>isDone(j.status)).length+runs.filter(r=>isDone(r.status)).length;
+  const total=jobs.length+runs.length;
+  const strip=[
+    {v:total,l:'jobs recorded'},
+    {v:done,l:'done'},
+    {v:failed,l:'failed',bad:failed>0},
+    {v:running,l:'running now'}
+  ].map(s=>`<div class="ov-stat${s.bad?' is-bad':''}"><b>${s.v}</b><span>${s.l}</span></div>`).join('');
+  const live=(a)=>{ const t=Date.parse(a.last_seen||a.updated_at||''); return !!(t&&(now-t)<15*60000); };
+  const fleet=agents.length?agents.map(a=>{
+    const ar=runs.filter(r=>String(r.agent_id||'')===String(a.id));
+    const inFlight=ar.find(r=>isRun(r.status));
+    const doing=inFlight?(inFlight.objective||inFlight.title||'run in flight'):(a.current_project?('on '+a.current_project):'no run in flight');
+    const role=String(a.agent_type||a.provider||'agent').replace(/-/g,' ');
+    const on=live(a);
+    return `<article class="ov-agent"><div class="an"><b>${esc(a.name||a.id)}</b><span class="st ${on?'on':''}">${on?'online':'stale'}</span></div><div class="do">${esc(String(doing).slice(0,72))}</div><div class="mt"><span>${esc(ago(a.last_seen||a.updated_at)||'never seen')}</span><span>${esc(role)}</span></div></article>`;
+  }).join(''):`<article class="ov-agent"><div class="do">No agents registered yet. Add one from Agents.</div></article>`;
+  const board=[['Running',running],['Pending',pending],['Failed',failed],['Done',done]].map(([l,n])=>`<div class="ov-col${l==='Failed'&&n>0?' bad':''}"><b>${n}</b><span>${l}</span></div>`).join('');
+  const needRows=[...approvals.map(a=>({name:a.title||a.summary||'Approval',meta:'approval'})),...projects.filter(p=>p.status&&!/^(active|healthy|foundation)$/i.test(String(p.status))).map(p=>({name:p.name,meta:String(p.status).replace(/_/g,' ')}))];
+  const sched=jobs.filter(j=>isPend(j.status)).slice(0,3).map(j=>({name:j.title||j.action||'Job',meta:j.status}));
+  const recent=jobs.filter(j=>isDone(j.status)||isFail(j.status)).sort((x,y)=>String(y.updated_at||'').localeCompare(String(x.updated_at||''))).slice(0,3).map(j=>({name:j.title||j.action||'Job',meta:j.status}));
+  let usage=[];
+  try{
+    const r=await fetch('/v1/providers/balances',{credentials:'same-origin'}); const b=await r.json();
+    const or=(b.balances||[]).find(x=>x.provider==='openrouter');
+    if(or&&or.ok) usage=[{name:'OpenRouter credit left',meta:'$'+Number(or.remaining_usd).toFixed(2)},{name:'Spent to date',meta:'$'+Number(or.total_usage_usd).toFixed(2)}];
+  }catch(e){}
+  const rows=(list,empty)=>list.length?list.map(r=>`<div class="ov-row"><span class="ov-name">${esc(String(r.name).length>58?String(r.name).slice(0,57)+"…":r.name)}</span><span class="ov-meta">${esc(r.meta)}</span></div>`).join(''):`<div class="ov-empty">${esc(empty)}</div>`;
+  host.innerHTML=`
+    <div class="ov-strip">${strip}</div>
+    <section class="ov-fleet-wrap"><div class="ov-head"><h5>Fleet</h5><a href="#" data-goto="agents">open agents</a></div><div class="ov-fleet">${fleet}</div></section>
+    <section class="ov-work"><div class="ov-head"><h5>Work</h5><a href="#" data-goto="agents">open board</a></div><div class="ov-board">${board}</div>${running?'':`<div class="ov-empty ov-propose">Nothing is running. <button class="ov-start" type="button" data-goto="chat">start a run</button></div>`}</section>
+    <div class="ov-mini">
+      <article class="ov-block"><h5>Needs you</h5>${rows(needRows,'nothing waiting on you')}</article>
+      <article class="ov-block"><h5>Scheduled</h5>${rows(sched,'no scheduled jobs readable')}</article>
+      <article class="ov-block"><h5>Recent activity</h5>${rows(recent,'no activity recorded')}</article>
+    </div>
+    <article class="ov-block ov-cost"><h5>Cost &amp; usage</h5>${rows(usage,'usage not readable from here')}</article>`;
+  host.querySelectorAll('[data-goto]').forEach(el=>el.addEventListener('click',(ev)=>{ ev.preventDefault(); const v=el.getAttribute('data-goto'); const btn=document.querySelector('.nav-button[data-view="'+v+'"]'); if(btn) btn.click(); }));
+}
+setInterval(()=>{renderOverviewGrid().catch(()=>{});
+function stackOverviewFlow(){
+  const grid=document.querySelector('#overviewGrid'); if(!grid||!grid.parentNode) return;
+  let host=document.querySelector('#ovFlow');
+  if(!host){ host=document.createElement('div'); host.id='ovFlow'; host.className='ov-flow'; grid.parentNode.insertBefore(host, grid.nextSibling); }
+  const bar=document.querySelector('#overviewControls'); if(bar&&bar.parentNode!==host) host.appendChild(bar);
+  const go=document.querySelector('#groupOverlay'); if(go&&go.parentNode!==host) host.appendChild(go);
+}
+stackOverviewFlow(); setInterval(stackOverviewFlow, 1500);},4000);
+renderOverviewGrid().catch(()=>{});
+
+/* ── Missions: daily automated missions, schedule and last run ───── */
+function msAgo(iso){const t=Date.parse(iso||'');if(!t)return 'never';const m=Math.max(0,Math.round((Date.now()-t)/60000));return m<1?'just now':m<60?m+'m ago':m<1440?Math.round(m/60)+'h ago':Math.round(m/1440)+'d ago';}
+function msWhen(iso){const t=Date.parse(iso||'');if(!t)return 'not scheduled';const d=new Date(t);const mins=Math.round((t-Date.now())/60000);const stamp=d.toLocaleString(undefined,{weekday:'short',hour:'2-digit',minute:'2-digit'});return mins<=0?('due now · '+stamp):(stamp+' · in '+mins+'m');}
+function msCadence(m){const n=Number(m)||0;if(n===1440)return 'daily';if(n===10080)return 'weekly';if(n%60===0)return 'every '+n/60+'h';return 'every '+n+'m';}
+function installMissionsView(){
+  if(document.querySelector('#view-missions')) return;
+  const nav=document.querySelector('.nav-button[data-view="projects"]');
+  if(nav&&!document.querySelector('.nav-button[data-view="missions"]')){
+    const b=document.createElement('button');b.className='nav-button';b.dataset.view='missions';b.setAttribute('aria-label','Missions');
+    b.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg><span>Missions</span><b id="missionNavCount">0</b>';
+    nav.insertAdjacentElement('afterend',b);
+    b.addEventListener('click',()=>{setView('missions');renderMissions();});
+  }
+  const main=document.querySelector('.main .content');
+  if(main&&!document.querySelector('#view-missions')){
+    const s=document.createElement('section');s.id='view-missions';s.className='view';
+    s.innerHTML='<div class="section-head"><div><p class="micro purple">DAILY AUTOMATION</p><h1>Missions</h1></div><button id="refreshMissions" class="holo-button" type="button">↻ REFRESH</button></div><div id="missionsBody"></div>';
+    main.appendChild(s);
+    document.querySelector('#refreshMissions').addEventListener('click',()=>renderMissions());
+  }
+  if(typeof titles==='object'&&!titles.missions) titles.missions='MISSIONS';
+  renderMissions();
+}
+async function renderMissions(){
+  const host=document.querySelector('#missionsBody'); if(!host) return;
+  const esc2=(v)=>String(v==null?'':v).replace(/[<>&"]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c]));
+  let rows=[];
+  try{ const r=await api('/v1/schedules'); rows=Array.isArray(r.schedules)?r.schedules:[]; }
+  catch(e){ host.innerHTML=`<div class="ov-empty">Missions cannot be read right now: ${esc2(e.message)}</div>`; return; }
+  const now=Date.now();
+  const active=rows.filter(r=>r.enabled).length, paused=rows.length-active;
+  const due=rows.filter(r=>r.enabled&&r.next_run_at&&Date.parse(r.next_run_at)<=now).length;
+  const next=rows.filter(r=>r.enabled&&r.next_run_at).sort((a,b)=>String(a.next_run_at).localeCompare(String(b.next_run_at)))[0];
+  const navCount=document.querySelector('#missionNavCount'); if(navCount) navCount.textContent=String(active);
+  const strip=`<div class="ov-strip"><div class="ov-stat"><b>${active}</b><span>active</span></div><div class="ov-stat"><b>${paused}</b><span>paused</span></div><div class="ov-stat${due?' is-bad':''}"><b>${due}</b><span>due now</span></div><div class="ov-stat"><b>${next?esc2(msWhen(next.next_run_at).split(' · ')[1]||'—'):'—'}</b><span>next run</span></div></div>`;
+  const list=rows.length?rows.map(r=>{
+    const last=r.last_run_at?`${esc2(String(r.last_status||'unknown'))} · ${esc2(msAgo(r.last_run_at))}`:'never run';
+    return `<div class="ms-row" data-id="${esc2(r.id)}">
+      <div class="ms-main"><strong>${esc2(r.title)}</strong><small>${esc2(r.project_code)} · ${esc2(msCadence(r.interval_minutes))} · ${esc2(String(r.approval_policy||'').replace(/_/g,' '))}</small></div>
+      <div class="ms-cell"><span>next</span><b>${esc2(msWhen(r.next_run_at))}</b></div>
+      <div class="ms-cell"><span>last run</span><b>${last}</b></div>
+      <div class="ms-actions"><button class="ms-toggle ${r.enabled?'on':''}" type="button" data-ms-toggle="${esc2(r.id)}" data-ms-enabled="${r.enabled}" aria-pressed="${r.enabled}">${r.enabled?'ON':'OFF'}</button><button class="ms-run" type="button" data-ms-run="${esc2(r.id)}">RUN NOW</button></div>
+    </div>`;
+  }).join(''):`<div class="ms-empty"><p>No daily mission is scheduled yet. A mission is a standing job JARVIS runs on its own clock and reports back on.</p><button class="ov-start" type="button" id="msNew">create the first mission</button></div>`;
+  host.innerHTML=`${strip}<div class="ms-list">${list}</div>
+    <section class="ms-new" id="msNewPanel" ${rows.length?'hidden':''}>
+      <div class="ov-head"><h5>New mission</h5><span class="pw-sub">runs on its own schedule</span></div>
+      <form id="msForm" class="ms-form">
+        <label>PROJECT<select id="msProject"><option value="HV">HOTELSVENDORS · HV</option><option value="STUDIO">STUDIO</option></select></label>
+        <label>CADENCE<select id="msInterval"><option value="1440">DAILY</option><option value="720">TWICE A DAY</option><option value="360">EVERY 6 HOURS</option><option value="60">HOURLY</option><option value="10080">WEEKLY</option></select></label>
+        <label>APPROVAL<select id="msPolicy"><option value="require_owner">ASK ME BEFORE IT RUNS</option><option value="standing_safe">RUN SAFE STEPS ON ITS OWN</option></select></label>
+        <label class="wide">TITLE<input id="msTitle" maxlength="180" placeholder="What is this mission called?"></label>
+        <label class="wide">WHAT IT SHOULD DO<textarea id="msDetails" rows="3" maxlength="4000" placeholder="The instruction JARVIS follows each time it runs."></textarea></label>
+        <div class="form-actions"><button class="holo-button primary" type="submit">CREATE MISSION</button></div>
+      </form>
+      <p id="msMessage" class="status-message"></p>
+    </section>`;
+  const newBtn=host.querySelector('#msNew'); if(newBtn) newBtn.addEventListener('click',()=>{host.querySelector('#msNewPanel').hidden=false;host.querySelector('#msTitle').focus();});
+  host.querySelectorAll('[data-ms-toggle]').forEach(b=>b.addEventListener('click',async()=>{
+    const id=b.dataset.msToggle, on=b.dataset.msEnabled==='true';
+    b.disabled=true;
+    try{ await api('/v1/schedules/'+id,{method:'PATCH',body:JSON.stringify({enabled:!on})}); toast(on?'Mission paused':'Mission resumed'); await renderMissions(); }
+    catch(e){ b.disabled=false; toast(e.message); }
+  }));
+  host.querySelectorAll('[data-ms-run]').forEach(b=>b.addEventListener('click',async()=>{
+    const id=b.dataset.msRun; b.disabled=true; b.textContent='RUNNING…';
+    try{ await api('/v1/schedules/'+id+'/run',{method:'POST',body:'{}'}); toast('Mission dispatched'); await renderMissions(); }
+    catch(e){ b.disabled=false; b.textContent='RUN NOW'; toast(e.message); }
+  }));
+  const form=host.querySelector('#msForm');
+  if(form) form.addEventListener('submit',async(ev)=>{
+    ev.preventDefault();
+    const msg=host.querySelector('#msMessage');
+    const body={project_code:host.querySelector('#msProject').value,interval_minutes:Number(host.querySelector('#msInterval').value),approval_policy:host.querySelector('#msPolicy').value,title:host.querySelector('#msTitle').value.trim(),details:host.querySelector('#msDetails').value.trim()};
+    if(!body.title||!body.details){ msg.textContent='A title and an instruction are both required.'; return; }
+    msg.textContent='Creating…';
+    try{ await api('/v1/schedules',{method:'POST',body:JSON.stringify(body)}); toast('Mission created'); await renderMissions(); }
+    catch(e){ msg.textContent=e.message; }
+  });
+}
+
+installMissionsView();
+
+/* ── Chat-first shell: preview pane, session drawer, message actions ── */
+function installPreviewPane(){
+  const main=document.querySelector('.main'); const content=main&&main.querySelector('.content');
+  if(!content||document.querySelector('#previewBar')) return;
+  const bar=document.createElement('div'); bar.id='previewBar'; bar.className='preview-bar';
+  bar.innerHTML='<h6 id="previewTitle">PREVIEW</h6><div class="preview-actions"><button type="button" id="previewClose">CLOSE</button></div>';
+  content.insertBefore(bar, content.firstChild);
+  const empty=document.createElement('div'); empty.id='previewEmpty'; empty.className='preview-empty';
+  empty.innerHTML='<p>Ask JARVIS and whatever it opens appears here: a project workspace, the activity monitor, a mission, a task, the page it is reading, or the process it is running. The conversation stays where it is.</p><div class="preview-chips"><button class="preview-chip" type="button" data-preview="overview">Overview</button><button class="preview-chip" type="button" data-preview="projects">Projects</button><button class="preview-chip" type="button" data-preview="missions">Missions</button><button class="preview-chip" type="button" data-preview="agents">Agents</button><button class="preview-chip" type="button" data-preview="monitor">Monitor</button></div>';
+  content.insertBefore(empty, bar.nextSibling);
+  empty.querySelectorAll('[data-preview]').forEach(b=>b.addEventListener('click',()=>previewOpen(b.dataset.preview)));
+  document.querySelector('#previewClose').addEventListener('click',previewClose);
+  // a nav click is a preview request, not a page change
+  document.querySelectorAll('.nav-button[data-view]').forEach(b=>b.addEventListener('click',()=>{ previewOpen(b.dataset.view); }));
+  previewClose();
+}
+function previewOpen(view, param){
+  const main=document.querySelector('.main');
+  const target=document.querySelector('#view-'+view);
+  if(!target) return;
+  document.querySelectorAll('.main .view').forEach(v=>v.classList.toggle('active', v.id==='view-'+view));
+  document.querySelector('#previewEmpty').hidden=true;
+  document.querySelectorAll('.nav-button[data-view]').forEach(b=>b.classList.toggle('active', b.dataset.view===view));
+  const t=document.querySelector('#previewTitle');
+  if(t) t.textContent='PREVIEW · '+(view||'').toUpperCase()+(param?(' · '+String(param).toUpperCase()):'');
+  if(main) main.classList.add('preview-open');
+  if(view==='projects'&&param&&typeof openProject==='function') openProject(param);
+  if(view==='missions'&&typeof renderMissions==='function') renderMissions();
+  if(view==='overview'&&typeof renderOverviewGrid==='function') renderOverviewGrid().catch(()=>{});
+}
+function previewClose(){
+  document.querySelectorAll('.main .view').forEach(v=>v.classList.remove('active'));
+  const e=document.querySelector('#previewEmpty'); if(e) e.hidden=false;
+  const t=document.querySelector('#previewTitle'); if(t) t.textContent='PREVIEW';
+  document.querySelectorAll('.nav-button[data-view]').forEach(b=>b.classList.remove('active'));
+  document.querySelector('.main')?.classList.remove('preview-open');
+}
+/* Chat replies can open the preview: a reply may carry [[open:view]] or [[open:view:param]] */
+function wireChatPreviewIntents(){
+  const box=document.querySelector('#chatMessages'); if(!box||box.dataset.previewWired==='1') return;
+  box.dataset.previewWired='1';
+  const scan=()=>{
+    box.querySelectorAll('.chat-message, .message, .chat-bubble').forEach(m=>{
+      if(m.dataset.previewScanned==='1') return;
+      const text=m.innerText||'';
+      const hits=[...text.matchAll(/\[\[open:([a-z]+)(?::([A-Za-z0-9_-]+))?\]\]/g)];
+      if(!hits.length) return;
+      m.dataset.previewScanned='1';
+      const wrap=document.createElement('div'); wrap.className='chat-open';
+      hits.forEach(h=>{const b=document.createElement('button');b.type='button';b.textContent='open '+(h[2]?h[2]:h[1]);b.addEventListener('click',()=>previewOpen(h[1],h[2]));wrap.appendChild(b);});
+      m.appendChild(wrap);
+    });
+  };
+  scan(); new MutationObserver(scan).observe(box,{childList:true,subtree:true});
+}
+/* sessions collapse on mobile / narrow screens */
+function installSessionToggle(){
+  const head=document.querySelector('.v2-sess-head'); const shell=document.querySelector('#shell');
+  if(!head||!shell||document.querySelector('#sessToggle')) return;
+  const b=document.createElement('button'); b.id='sessToggle'; b.className='sess-toggle'; b.type='button'; b.textContent='‹';
+  b.addEventListener('click',()=>{
+    const side=document.querySelector('.sidebar');
+    if(window.innerWidth<=900){ side.classList.toggle('open'); return; }
+    shell.classList.toggle('sessions-hidden');
+    b.textContent=shell.classList.contains('sessions-hidden')?'›':'‹';
+  });
+  head.appendChild(b);
+}
+installPreviewPane(); wireChatPreviewIntents(); installSessionToggle();
+
+/* hide any remaining scope chip the shell injects into the chat header */
+(function hideChatScopeChips(){
+  const kill=()=>{document.querySelectorAll("#chatConsole span, #chatConsole div").forEach(e=>{if(e.children.length===0&&/^IN [A-Z ]+$/.test((e.textContent||"").trim())) e.style.display="none";});};
+  kill(); setInterval(kill,2000);
+})();
+
+/* ── One small box holds the panels; three controls stay in reach ─── */
+function installOptionsBox(){
+  const side=document.querySelector('.sidebar'); if(!side) return;
+  let box=document.querySelector('#optBox');
+  if(!box){
+    box=document.createElement('details'); box.id='optBox'; box.className='opt-box';
+    box.innerHTML='<summary><span>PANELS</span><b>status · approvals · grouping</b></summary><div class="opt-body" id="optBody"></div>';
+    side.appendChild(box);
+  }
+  const body=box.querySelector('#optBody');
+  ['.widget-rail','#statusConsole','#groupOverlay','#overviewControls'].forEach(function(sel){
+    const el=document.querySelector(sel);
+    if(el&&el.parentElement!==body) body.appendChild(el);
+  });
+}
+function installChatDock(){
+  const head=document.querySelector('#chatConsole .mini-chat-head'); if(!head||document.querySelector('#chatDock')) return;
+  const dock=document.createElement('div'); dock.id='chatDock'; dock.className='chat-dock';
+  dock.innerHTML='<label class="dock-field dock-agent"><span>AGENT</span><select id="dockAgent" aria-label="Which agent takes the work"></select></label><label class="dock-field"><span>MODEL</span><select id="dockModel" aria-label="Language model"></select></label><button id="dockApply" class="dock-apply" type="button">SET</button><span id="dockAnswer" class="dock-answer">ANSWERS WITH · —</span>';
+  head.insertAdjacentElement('afterend',dock);
+  const dockModel=dock.querySelector('#dockModel'), src=document.querySelector('#modelSelect');
+  const sync=function(){
+    if(!src||!src.options.length) return;
+    if(dockModel.dataset.built==='1'&&dockModel.options.length===src.options.length){ dockModel.value=src.value; return; }
+    dockModel.innerHTML=src.innerHTML; dockModel.value=src.value; dockModel.dataset.built='1';
+    Array.prototype.forEach.call(dockModel.options,function(o){ if(!o.title) o.title=o.textContent; o.textContent=o.textContent.replace(/ · (?:FREE|CHEAP|PAID) · \$.*$/,'').trim(); });
+  };
+  sync(); setInterval(sync,2500);
+  dockModel.addEventListener('change',function(){
+    if(!src) return;
+    src.value=dockModel.value;
+    src.dispatchEvent(new Event('change',{bubbles:true}));
+  });
+  dock.querySelector('#dockApply').addEventListener('click',function(){
+    const apply=document.querySelector('#applyModel');
+    if(apply) apply.click();
+  });
+}
+installOptionsBox(); installChatDock();
+setInterval(function(){installOptionsBox();},4000);
+
+
+/* sessions map to a project, and the chat pushes targets to the preview */
+function installSessionProject(){
+  const head=document.querySelector('.v2-sess-head'); if(!head||document.querySelector('#sessProject')) return;
+  const wrap=document.createElement('label'); wrap.className='sess-project';
+  wrap.innerHTML='<span>PROJECT</span><select id="sessProject"><option value="">none</option><option value="HV">HOTELSVENDORS</option><option value="STUDIO">STUDIO</option></select>';
+  head.insertAdjacentElement('afterend',wrap);
+  const sel=wrap.querySelector('#sessProject');
+  const sync=function(){
+    const cur=(state.sessions||[]).find(function(s){return s.id===state.conversationId;});
+    sel.value=(cur&&cur.project_code)||'';
+  };
+  sel.addEventListener('change',async function(){
+    if(!state.conversationId){ toast('Open a session first'); sel.value=''; return; }
+    try{ await api('/v1/conversations/'+state.conversationId+'/project',{method:'POST',body:JSON.stringify({project_code:sel.value||null})}); toast('Session project set'); await loadSessions(); }
+    catch(e){ toast(e.message); }
+  });
+  sync(); setInterval(sync,3000);
+}
+function chatPreviewChips(){
+  const box=document.querySelector('#chatMessages'); if(!box) return;
+  const targetsFor=function(text){
+    const t=String(text||''), out=[];
+    if(/hotelsvendors|\bHV\b/i.test(t)) out.push(['projects','HV','open HotelsVendors workspace']);
+    if(/\bSTUDIO\b/.test(t)) out.push(['projects','STUDIO','open Studio workspace']);
+    if(/\bmission/i.test(t)) out.push(['missions',null,'open missions']);
+    if(/\bagents?\b/i.test(t)) out.push(['agents',null,'open agents']);
+    if(/activity monitor|\bmonitor\b/i.test(t)) out.push(['monitor',null,'open monitor']);
+    if(/\bapproval/i.test(t)) out.push(['overview',null,'open overview']);
+    return out.slice(0,3);
+  };
+  const scan=function(){
+    box.querySelectorAll('.chat-message.assistant, .chat-message[data-role="assistant"], .message.assistant').forEach(function(m){
+      if(m.dataset.chips==='1') return;
+      m.dataset.chips='1';
+      const chips=targetsFor(m.innerText||'');
+      if(!chips.length) return;
+      const wrap=document.createElement('div'); wrap.className='chat-open';
+      chips.forEach(function(c){const b=document.createElement('button');b.type='button';b.textContent=c[2];b.addEventListener('click',function(){previewOpen(c[0],c[1]);});wrap.appendChild(b);});
+      m.appendChild(wrap);
+    });
+  };
+  scan(); new MutationObserver(scan).observe(box,{childList:true,subtree:true});
+}
+installSessionProject(); chatPreviewChips();
+
+/* Harly: the persona face behind the chat, driven by the real voice */
+function installHarly(){
+  const rail=document.querySelector('#chatConsole');
+  if(!rail||document.querySelector('#harly')) return;
+  const layer=document.createElement('div');
+  layer.id='harly'; layer.className='harly'; layer.setAttribute('aria-hidden','true');
+  layer.innerHTML='<div class="harly-portrait"><img class="harly-face" src="/assets/jarvis-hologram-face.png" alt=""><div class="harly-mouth"><i></i></div><div class="harly-ring"></div></div>';
+  rail.insertBefore(layer, rail.firstChild);
+  const apply=function(level){
+    const l=Math.max(0,Math.min(1,Number(level)||0));
+    document.documentElement.style.setProperty('--mouth', l.toFixed(3));
+    layer.classList.toggle('talking', l>0.02);
+  };
+  /* the audio-driven mouth is kept but disconnected: nothing paints a mouth on the still face.
+     A face that really talks needs a rigged avatar (Live2D), which is a separate build. */
+  window.harlyMouth=apply;
+  apply(0);
+  const obs=new MutationObserver(function(){
+    const busy=document.querySelector('#chatConsole .chat-typing, #chatConsole .typing, #chatStatus');
+    const thinking=busy?/thinking|waiting|composing/i.test(busy.textContent||''):false;
+    layer.classList.toggle('thinking',thinking);
+  });
+  obs.observe(rail,{childList:true,subtree:true,characterData:true});
+}
+installHarly();
+
+
+
+/* the model that actually answered, shown beside the selector */
+(function(){
+  if(window.__dockAnswerWrapped) return; window.__dockAnswerWrapped=true;
+  var native=window.__streamChat;
+  if(typeof native!=='function') return;
+  window.__streamChat=function(){
+    var p=native.apply(this,arguments);
+    try{ p.then(function(r){ try{ if(r&&r.providerUsed){ var s=String(r.providerUsed); var i=s.indexOf(':'); var prov=i<0?s:s.slice(0,i); var model=i<0?'':s.slice(i+1);         var el=document.getElementById('dockAnswer');
+            var failed=String(r.providerUsed||'').indexOf('route:')===0;
+            if(el) el.textContent=failed?'NO ANSWER · try again':'ANSWERS WITH · '+prov.toUpperCase()+(model?' · '+model:'');
+            if(el) el.dataset.failed=failed?'1':'0';
+            try{ if(typeof window.__v2Work==='function') window.__v2Work(prov,model); }catch(e){} } }catch(e){} }).catch(function(){}); }catch(e){}
+    return p;
+  };
+})();
+
+/* the composer must never stay dead: if a reply hangs, give it back */
+(function () {
+  if (window.__composerWatchdog) return;
+  window.__composerWatchdog = true;
+  var stuckSince = null;
+  var LIMIT_MS = 75000;
+  setInterval(function () {
+    var input = document.getElementById('chatInput');
+    if (!input) return;
+    var stuck = input.disabled || document.body.classList.contains('jarvis-thinking');
+    if (!stuck) { stuckSince = null; return; }
+    if (stuckSince === null) { stuckSince = Date.now(); return; }
+    if (Date.now() - stuckSince < LIMIT_MS) return;
+    input.disabled = false;
+    input.readOnly = false;
+    document.body.classList.remove('jarvis-thinking');
+    /* the hung send never reached its finally: release the send guard too */
+    try { state.sending = false; } catch (e) {}
+    stuckSince = null;
+    try {
+      state.chatMessages = (state.chatMessages || []).filter(function (m) { return !String(m.content || '').includes('processing'); });
+      state.chatMessages.push({ role: 'assistant', content: 'That request never came back - the free model route timed out or is rate-limited. You can type again; switching the model in the bar above usually clears it.', created_at: new Date().toISOString() });
+      renderChat();
+    } catch (e) {}
+    try { toast('The reply timed out. Composer is usable again.'); } catch (e) {}
+  }, 2000);
+})();

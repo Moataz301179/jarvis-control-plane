@@ -85,8 +85,6 @@ textarea { resize: vertical; }
 .room-center { position: absolute; z-index: 3; top: 43%; left: 50%; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 8px; width: 80%; text-align: center; text-shadow: 0 2px 12px #000; }
 .room-center strong { padding: 8px 13px; border: 1px solid rgba(210, 161, 255, .35); border-radius: 2px; background: rgba(7, 3, 13, .6); color: #f0e3ff; font-family: "DM Mono", monospace; font-size: 11px; font-weight: 500; letter-spacing: .14em; backdrop-filter: blur(8px); }
 .room-status-bar { position: absolute; z-index: 3; right: 18px; bottom: 17px; left: 18px; display: flex; justify-content: space-between; color: #bba4cc; font-family: "DM Mono", monospace; font-size: 7px; letter-spacing: .1em; }
-body.lights-off .owner-background { opacity: .22; filter: saturate(.55) brightness(.55); }
-body.lights-off .holo-room { box-shadow: none; }
 .presence-animation { position: absolute; z-index: 2; top: 42%; left: 50%; width: 220px; height: 220px; opacity: 0; transform: translate(-50%, -50%) scale(.72); transition: opacity .9s ease, transform 1.2s ease; pointer-events: none; }
 .presence-core { position: absolute; inset: 65px; display: grid; place-items: center; border: 1px solid rgba(218, 172, 255, .68); border-radius: 50%; background: radial-gradient(circle, rgba(193, 103, 255, .32), rgba(34, 8, 52, .12) 55%, transparent 72%); box-shadow: 0 0 42px rgba(186, 91, 255, .45), inset 0 0 28px rgba(186, 91, 255, .18); color: #f6eaff; font-family: "Space Grotesk", sans-serif; font-size: 25px; backdrop-filter: blur(2px); }
 .presence-ring { position: absolute; border: 1px solid rgba(208, 151, 255, .36); border-radius: 50%; }
