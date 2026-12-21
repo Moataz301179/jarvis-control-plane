@@ -1846,11 +1846,15 @@ async function executeDeleteMacPath(name, input = {}, context = {}) {
   const started = Date.now();
   const rawPath = String(input.path || '').trim();
   const host = String(input.host || 'mac');
-  const target = await resolveDeleteTarget(rawPath, { host });
-  if (!target.ok) {
-    await logRouterRow({ source:'chat', tool:name, args_json:input, resolved_target:rawPath, decision:'refused', reason:target.reason, job_id:null, exit_code:1, duration_ms:Date.now()-started });
-    return { ok:false, tool:name, refused:true, not_executed:true, error:target.reason, reason:target.reason };
+  const resolveJob = await createMacJob({ action:'delete_mac_path_resolve', params:{ path: rawPath, host, project_code: input.project_code || 'STUDIO' }, requested_by:'owner' });
+  const resolvedJob = await waitForMacJob(resolveJob.id, 30000);
+  const resolvedResult = (resolvedJob && resolvedJob.result) || {};
+  if (!resolvedJob || resolvedJob.status !== 'succeeded' || resolvedResult.ok !== true) {
+    const reason = (resolvedResult && resolvedResult.reason) || (resolvedJob && resolvedJob.error) || 'could not resolve path on the Mac';
+    await logRouterRow({ source:'chat', tool:name, args_json:input, resolved_target:rawPath, decision:'refused', reason, job_id:String(resolveJob.id), exit_code:1, duration_ms:Date.now()-started });
+    return { ok:false, tool:name, refused:true, not_executed:true, error:reason, reason };
   }
+  const target = { ok:true, host, resolved_target: resolvedResult.resolved_target };
   const exactTarget = makeDeleteConfirmation({ host:target.host, resolvedTarget:target.resolved_target });
   const confirmTarget = String(input.confirm_target || '');
   const confirmed = input.confirmed === true;
@@ -3239,6 +3243,7 @@ const MAC_ACTIONS = {
   organize_folder: { risk: 'review', description: 'Sort files in a Mac folder into type or date subfolders' },
   delete_old_files: { risk: 'danger', description: 'Move old files from a Mac folder to Trash' },
   delete_mac_path: { risk: 'danger', description: 'Permanently delete one allowlisted Mac path after exact-target confirmation' },
+  delete_mac_path_resolve: { risk: 'review', description: 'Resolve an allowlisted Mac delete target to its exact path' },
   facetime_call: { risk: 'review', description: 'Call the owner on FaceTime from the Mac' },
   // Removed by the owner's card-safety rule: no agentic path may open a browser profile.
   // Removed by the owner's card-safety rule: no agentic path may verify or drive a browser session.
