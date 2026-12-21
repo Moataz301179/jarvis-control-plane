@@ -3284,7 +3284,6 @@ async function createMacJob(body) {
         throw Object.assign(new Error('Confirmation required for destructive terminal command. Re-issue with confirmed=true and confirm_target="' + exact + '".'), { statusCode: 428, confirmation_required: true, exact_target: exact, intent });
       }
     }
-    await logRouterRow({ source: String(body.requested_by || 'jarvis'), tool: 'dispatch_mac_terminal', args_json: { command: params.command, cwd: params.cwd }, resolved_target: intent.targets[0] ? terminalConfirmTarget(intent.targets[0]) : '', decision: intent.destructive ? 'allowed' : 'ok', reason: intent.destructive ? 'destructive terminal command confirmed (' + intent.rule + ')' : null }).catch(() => {});
   }
   const risk = macJobRisk(action, params);
   const preflight = await executionPreflight({ runtime: 'mac', project_code: String(params.project_code || body.project_code || 'STUDIO'), mac_actions: [action], request_id: body.request_id });
@@ -3292,6 +3291,10 @@ async function createMacJob(body) {
   const ownerAutonomy = String(process.env.JARVIS_OWNER_AUTONOMY || '').toLowerCase() === 'full';
   const status = risk === 'danger' && !ownerAutonomy ? 'awaiting_approval' : 'queued';
   const result = await query('INSERT INTO mac_jobs (action,params,risk,status,requested_by) VALUES ($1,$2,$3,$4,$5) RETURNING *', [action, JSON.stringify(params), risk, status, String(body.requested_by || 'JARVIS')]);
+  if (action === 'terminal_command') {
+    const intent = classifyTerminalCommand(params.command);
+    await logRouterRow({ source: String(body.requested_by || 'jarvis'), tool: 'dispatch_mac_terminal', args_json: { command: params.command, cwd: params.cwd }, resolved_target: intent.targets[0] ? terminalConfirmTarget(intent.targets[0]) : '', decision: intent.destructive ? 'allowed' : 'ok', reason: intent.destructive ? 'destructive terminal command confirmed (' + intent.rule + ')' : null, job_id: String(result.rows[0].id) }).catch(() => {});
+  }
   await recordTrace('mac_job.created', { entityType: 'mac_job', entityId: result.rows[0].id, detail: { action, risk, status, preflightReceiptId: preflight.receipt_id } });
   if (action === 'terminal_command') {
     await query('INSERT INTO audit_events (actor,action,entity_type,entity_id,detail) VALUES ($1,$2,$3,$4,$5)', [String(body.requested_by || 'jarvis'), 'terminal.command_queued', 'mac_job', result.rows[0].id, { command: String(params.command).slice(0, 1000), cwd: params.cwd || null, status }]);
@@ -3306,6 +3309,11 @@ async function waitForMacJob(id, timeoutMs = 135000) {
   while (row && !['succeeded', 'failed', 'cancelled'].includes(row.status) && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 1500));
     row = (await query('SELECT id,action,status,result,error,created_at,completed_at FROM mac_jobs WHERE id=$1', [id])).rows[0];
+  }
+  if (row && ['succeeded', 'failed', 'cancelled'].includes(row.status)) {
+    const settledExit = row.result && row.result.exit_code != null ? Number(row.result.exit_code) : (row.status === 'succeeded' ? 0 : 1);
+    const settledMs = row.completed_at && row.created_at ? Math.max(0, new Date(row.completed_at).getTime() - new Date(row.created_at).getTime()) : null;
+    await query('UPDATE router_log SET exit_code = COALESCE(exit_code, $2), duration_ms = COALESCE(duration_ms, $3) WHERE job_id = $1', [String(id), settledExit, settledMs]).catch(() => {});
   }
   return row || null;
 }
