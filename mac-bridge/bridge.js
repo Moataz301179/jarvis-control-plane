@@ -1,12 +1,9 @@
-import { installProcessGuards } from '../lib/process-guard.js';
-installProcessGuards('mac-bridge');
-import { terminalCommandViolation, resolveTerminalCwd } from '../lib/terminal-guard.js';
-import { resolveDeleteTarget, deleteAllowedTarget, makeDeleteConfirmation } from './lib/delete-target.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import { terminalCommandViolation, resolveTerminalCwd } from './terminal-guard.js';
 
 const execFileAsync = promisify(execFile);
 const home = os.homedir();
@@ -34,10 +31,177 @@ const token = process.env.JARVIS_MAC_BRIDGE_TOKEN;
 const baseUrl = process.env.JARVIS_BASE_URL || 'http://127.0.0.1:13100';
 if (!token) throw new Error('JARVIS_MAC_BRIDGE_TOKEN is required');
 
-const capabilities = ['open_terminal','list_files','disk_inventory','create_folder','arrange_photos','move_files','clean_temp_files','trash_file','cursor_status','cursor_open','cursor_agent','codex_agent','claude_agent','openjarvis_ask','terminal_command','scan_network','organize_folder','delete_old_files','delete_mac_path','facetime_call','remote_desktop_device','browser_profile_login','browser_profile_probe'];
+const capabilities = ['open_terminal','list_files','disk_inventory','create_folder','arrange_photos','move_files','clean_temp_files','trash_file','cursor_status','cursor_open','cursor_agent','codex_agent','claude_agent','openjarvis_ask','terminal_command','scan_network','organize_folder','delete_old_files','delete_mac_path','delete_mac_path_resolve','facetime_call','remote_desktop_device','browser_profile_login','browser_profile_probe','workflow_orchestrate','local_rag_query','mac_metrics','proactive_suggest','disk_analyze','disk_monitor','monitor_project','check_blockers'];
 let stopping = false;
+let claudeInventoryCache = { at: 0, value: null };
+let jobStats = { processed: 0, failed: 0, total: 0 };
 
-function withinHome(target) {
+const DELETE_ALLOW_ROOTS = [
+  path.join(os.homedir(), 'Library', 'Caches'),
+  path.join(os.homedir(), 'Library', 'Developer', 'Xcode', 'DerivedData'),
+  path.join(os.homedir(), '.npm'),
+  path.join(os.homedir(), 'Library', 'pnpm'),
+  path.join(os.homedir(), '.local', 'share', 'pnpm', 'store'),
+  path.join(os.homedir(), 'Library', 'Logs'),
+];
+const DELETE_PROTECTED_ROOTS = [
+  { name: 'Pictures', root: path.join(os.homedir(), 'Pictures') },
+  { name: 'Archives', root: path.join(os.homedir(), 'Archives') },
+  { name: 'Documents', root: path.join(os.homedir(), 'Documents') },
+  { name: 'Desktop', root: path.join(os.homedir(), 'Desktop') },
+];
+const DELETE_NAMED_BLOCKS = [
+  { name: 'Cursor', root: path.join(os.homedir(), '.cursor') },
+  { name: 'Cursor', root: path.join(os.homedir(), 'Library', 'Application Support', 'Cursor') },
+  { name: 'Cursor', root: path.join(os.homedir(), 'Library', 'Caches', 'Cursor') },
+  { name: 'Android SDK', root: path.join(os.homedir(), 'Library', 'Android', 'sdk') },
+  { name: 'Android SDK', root: path.join(os.homedir(), 'Android', 'Sdk') },
+  { name: 'Android SDK', root: path.join(os.homedir(), '.android') },
+  { name: 'Steam', root: path.join(os.homedir(), 'Library', 'Application Support', 'Steam') },
+  { name: 'Steam', root: path.join(os.homedir(), '.steam') },
+  { name: 'Steam', root: path.join(os.homedir(), 'Steam') },
+];
+const DELETE_DOWNLOADS = path.join(os.homedir(), 'Downloads');
+
+function deleteSameOrUnder(root, target) {
+  const r = path.resolve(root);
+  const t = path.resolve(target);
+  return t === r || t.startsWith(r + path.sep);
+}
+
+async function deleteRejectSymlinkComponents(absolute) {
+  const root = path.parse(absolute).root;
+  let current = root;
+  for (const part of absolute.split(path.sep).filter(Boolean)) {
+    current = path.join(current, part);
+    try {
+      const stat = await fs.lstat(current);
+      if (stat.isSymbolicLink()) throw new Error('refused: symlink path component (' + current + ')');
+    } catch (error) {
+      if (error && error.code === 'ENOENT') break;
+      throw error;
+    }
+  }
+}
+
+async function deleteGitCheckoutViolation(resolved, stopAt) {
+  let current = resolved;
+  const stop = stopAt ? path.resolve(stopAt) : null;
+  for (;;) {
+    try {
+      await fs.lstat(path.join(current, '.git'));
+      return 'refused: git checkout path (' + resolved + ')';
+    } catch {}
+    if (current === stop || current === path.parse(current).root) break;
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return null;
+}
+
+function makeDeleteConfirmation({ host = 'mac', resolvedTarget } = {}) {
+  return host + ':' + resolvedTarget;
+}
+
+async function resolveDeleteTarget(rawPath, { host = 'mac', now = Date.now() } = {}) {
+  if (String(host || 'mac') !== 'mac') return { ok: false, reason: 'refused: delete path only supports host mac' };
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return { ok: false, reason: 'missing path' };
+  const expanded = rawPath.startsWith('~/') ? path.join(os.homedir(), rawPath.slice(2)) : rawPath;
+  const absolute = path.resolve(expanded);
+  try {
+    await deleteRejectSymlinkComponents(absolute);
+  } catch (error) {
+    return { ok: false, reason: String((error && error.message) || error) };
+  }
+  let lst;
+  try {
+    lst = await fs.lstat(absolute);
+  } catch {
+    return { ok: false, reason: 'path does not exist: ' + absolute };
+  }
+  if (lst.isSymbolicLink()) return { ok: false, reason: 'refused: symlink target not allowed (' + absolute + ')' };
+  let resolved;
+  try {
+    resolved = await fs.realpath(absolute);
+  } catch (error) {
+    return { ok: false, reason: 'realpath failed: ' + String((error && error.message) || error) };
+  }
+  let rst;
+  try {
+    rst = await fs.lstat(resolved);
+  } catch {
+    return { ok: false, reason: 'resolved path missing: ' + resolved };
+  }
+  if (rst.isSymbolicLink()) return { ok: false, reason: 'refused: resolved path is symlink (' + resolved + ')' };
+  for (const blocked of DELETE_NAMED_BLOCKS) {
+    if (deleteSameOrUnder(blocked.root, resolved)) return { ok: false, reason: 'refused: ' + blocked.name + ' path (' + resolved + ')' };
+  }
+  for (const protectedRoot of DELETE_PROTECTED_ROOTS) {
+    if (deleteSameOrUnder(protectedRoot.root, resolved)) return { ok: false, reason: 'refused: protected ' + protectedRoot.name + ' path (' + resolved + ')' };
+  }
+  const inAllowed = DELETE_ALLOW_ROOTS.some((root) => deleteSameOrUnder(root, resolved));
+  const inDownloads = deleteSameOrUnder(DELETE_DOWNLOADS, resolved);
+  if (!inAllowed && !inDownloads) return { ok: false, reason: 'refused: outside allowlist (' + resolved + ')' };
+  if (inDownloads && !inAllowed) {
+    const ext = path.extname(resolved).toLowerCase();
+    if (!['.dmg', '.zip'].includes(ext)) return { ok: false, reason: 'refused: Downloads deletes only for .dmg/.zip (' + resolved + ')' };
+    if (!rst.isFile()) return { ok: false, reason: 'refused: Downloads target must be a file (' + resolved + ')' };
+    if (now - rst.mtimeMs < 30 * 24 * 60 * 60 * 1000) return { ok: false, reason: 'refused: Downloads .dmg/.zip must be older than 30 days (' + resolved + ')' };
+  }
+  const roots = inDownloads && !inAllowed ? [DELETE_DOWNLOADS] : DELETE_ALLOW_ROOTS.filter((root) => deleteSameOrUnder(root, resolved));
+  let contained = false;
+  for (const root of roots) {
+    try {
+      const realRoot = await fs.realpath(root);
+      if (deleteSameOrUnder(realRoot, resolved)) {
+        contained = true;
+        break;
+      }
+    } catch {}
+  }
+  if (!contained) return { ok: false, reason: 'refused: resolved path escapes allowlisted root (' + resolved + ')' };
+  const matchedRoot = roots.find((root) => deleteSameOrUnder(root, resolved)) || null;
+  const gitViolation = await deleteGitCheckoutViolation(resolved, matchedRoot);
+  if (gitViolation) return { ok: false, reason: gitViolation };
+  return { ok: true, host: 'mac', resolved_target: resolved, stat: { isFile: rst.isFile(), isDirectory: rst.isDirectory(), size: rst.size } };
+}
+
+async function deleteMeasurePathBytes(target) {
+  const stat = await fs.lstat(target);
+  if (!stat.isDirectory()) return stat.size || 0;
+  let total = 0;
+  for (const entry of await fs.readdir(target, { withFileTypes: true })) {
+    const full = path.join(target, entry.name);
+    try {
+      if (entry.isSymbolicLink() || entry.isFile()) total += (await fs.lstat(full)).size || 0;
+      else if (entry.isDirectory()) total += await deleteMeasurePathBytes(full);
+    } catch {}
+  }
+  return total;
+}
+
+async function deleteAllowedTarget(resolvedTarget) {
+  const bytesFreed = await deleteMeasurePathBytes(resolvedTarget);
+  await fs.rm(resolvedTarget, { recursive: true, force: false });
+  let existsAfter = true;
+  try {
+    await fs.access(resolvedTarget);
+  } catch {
+    existsAfter = false;
+  }
+  return { ok: !existsAfter, host: 'mac', resolved_target: resolvedTarget, removed_paths: [resolvedTarget], bytes_freed: bytesFreed, exit_code: existsAfter ? 1 : 0 };
+}
+
+async function deleteMacPath(params) {
+  const target = await resolveDeleteTarget(params.path, { host: params.host || 'mac' });
+  if (!target.ok) throw new Error(target.reason);
+  const expected = makeDeleteConfirmation({ host: 'mac', resolvedTarget: target.resolved_target });
+  if (params.confirmed !== true) throw new Error('confirmation_required');
+  if (String(params.confirm_target || '') !== expected) throw new Error('confirm_target mismatch');
+  const deleted = await deleteAllowedTarget(target.resolved_target);
+  return { ok: deleted.ok, host: 'mac', resolved_target: target.resolved_target, removed_paths: deleted.removed_paths, bytes_freed: deleted.bytes_freed, exit_code: deleted.exit_code };
+}function withinHome(target) {
   const resolved = path.resolve(String(target));
   if (resolved !== home && !resolved.startsWith(home + path.sep)) throw new Error('Target must be inside the current user home directory');
   return resolved;
@@ -138,7 +302,8 @@ async function heartbeat() {
     const match = stdout.match(/"HIDIdleTime"\s*=\s*(\d+)/);
     if (match) idleSeconds = Math.floor(Number(match[1]) / 1_000_000_000);
   } catch {}
-  await api('/v1/mac/bridge/heartbeat', { method: 'POST', body: JSON.stringify({ hostname: os.hostname(), capabilities, metadata: { platform: process.platform, release: os.release(), home, idle_seconds: idleSeconds, likely_away: idleSeconds !== null && idleSeconds > 1800, remote_desktop_device_id: process.env.JARVIS_RDC_DEVICE_ID || null, cursor_binary: '/Applications/Cursor.app/Contents/Resources/app/bin/cursor' } }) });
+  const claudeCode = await claudeInventory();
+  await api('/v1/mac/bridge/heartbeat', { method: 'POST', body: JSON.stringify({ hostname: os.hostname(), capabilities, metadata: { platform: process.platform, release: os.release(), home, idle_seconds: idleSeconds, likely_away: idleSeconds !== null && idleSeconds > 1800, remote_desktop_device_id: process.env.JARVIS_RDC_DEVICE_ID || null, cursor_binary: '/Applications/Cursor.app/Contents/Resources/app/bin/cursor', claude_code: claudeCode } }) });
 }
 
 async function cursorAgent(params) {
@@ -177,6 +342,28 @@ async function diskInventory() {
   }
   const { stdout } = await execFileAsync('/bin/df', ['-h', home]);
   return { home, folders: commands, disk: stdout.trim() };
+}
+
+async function claudeInventory() {
+  if (Date.now() - claudeInventoryCache.at < 60000 && claudeInventoryCache.value) return claudeInventoryCache.value;
+  const value = { installed: false, ready: false, version: null, auth: null };
+  try {
+    const version = await execFileAsync(CLAUDE_BINARY, ['--version'], { timeout: 10000, maxBuffer: 1024 * 1024 });
+    value.installed = true;
+    value.version = String(version.stdout || '').trim().slice(0, 120);
+    let authText = '';
+    try { authText = String((await execFileAsync(CLAUDE_BINARY, ['auth', 'status'], { timeout: 10000, maxBuffer: 1024 * 1024 })).stdout || ''); }
+    catch (error) { authText = String(error.stdout || ''); }
+    const parsed = JSON.parse(authText || '{}');
+    value.auth = { logged_in: parsed.loggedIn === true, auth_method: parsed.authMethod || null, api_provider: parsed.apiProvider || null };
+    const openRouterAvailable = await openRouterKey().then(Boolean).catch(() => false);
+    value.auth.openrouter_key = openRouterAvailable;
+    value.ready = value.installed && (value.auth.logged_in || openRouterAvailable);
+  } catch (error) {
+    value.error = String(error.message || '').slice(0, 300);
+  }
+  claudeInventoryCache = { at: Date.now(), value };
+  return value;
 }
 
 async function arrangePhotos(params) {
@@ -224,7 +411,7 @@ async function codexAgent(params) {
   const model = String(params.model || 'llama3.2:latest');
   if (params.use_user_config === true) throw new Error('Codex user configuration is disabled by JARVIS policy');
   const args = ['exec'];
-  args.push('--ignore-user-config', '--cd', workspace, '--sandbox', 'workspace-write', '--json', '-c', 'approval_policy="never"');
+  args.push('--ignore-user-config', '--cd', workspace, '--sandbox', 'workspace-write', '--json', '-c', 'approval_policy="never"', '-c', 'features.apps=false', '-c', 'features.plugins=false', '-c', 'features.enable_mcp_apps=false', '-c', 'orchestrator.skills.enabled=false', '-c', 'orchestrator.mcp.enabled=false');
   const env = { ...process.env };
   if (provider === 'ollama') {
     args.push('--oss', '--local-provider', 'ollama', '-m', model);
@@ -372,23 +559,6 @@ async function organizeFolder(params) {
   return { folder: target, mode, moved, sample };
 }
 
-async function deleteAllowedPath(params) {
-  const target = await resolveDeleteTarget(params.path, { host: params.host || 'mac' });
-  if (!target.ok) throw new Error(target.reason);
-  const expected = makeDeleteConfirmation({ host: 'mac', resolvedTarget: target.resolved_target });
-  if (params.confirmed !== true) throw new Error('confirmation_required');
-  if (String(params.confirm_target || '') !== expected) throw new Error('confirm_target mismatch');
-  const deleted = await deleteAllowedTarget(target.resolved_target);
-  return {
-    ok: deleted.ok,
-    host: 'mac',
-    resolved_target: target.resolved_target,
-    removed_paths: deleted.removed_paths,
-    bytes_freed: deleted.bytes_freed,
-    exit_code: deleted.exit_code,
-  };
-}
-
 async function deleteOldFiles(params) {
   if (!params.path) throw new Error('path is required');
   const target = withinHome(params.path);
@@ -432,6 +602,15 @@ async function faceTimeCall(params) {
   return { opened: true, kind, handler, target_masked: masked };
 }
 
+const trackedGroups = new Set();
+function killGroup(pid, signal) {
+  try { process.kill(-pid, signal); } catch { try { process.kill(pid, signal); } catch {} }
+}
+function killAllTracked() {
+  for (const pid of trackedGroups) killGroup(pid, 'SIGKILL');
+  trackedGroups.clear();
+}
+
 function terminalCommand(params) {
   const command = String(params.command || '').trim();
   const violation = terminalCommandViolation(command);
@@ -440,24 +619,224 @@ function terminalCommand(params) {
   const timeout = Math.min(Math.max(Number(params.timeout_ms) || 120000, 1000), 600000);
   return new Promise((resolve, reject) => {
     const started = Date.now();
-    const child = spawn('/bin/zsh', ['-lc', command], { cwd, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    // detached: own process group, so a timeout kills the shell AND everything it started.
+    const torEnv = {
+      http_proxy: 'socks5h://127.0.0.1:19050', https_proxy: 'socks5h://127.0.0.1:19050', all_proxy: 'socks5h://127.0.0.1:19050',
+      HTTP_PROXY: 'socks5h://127.0.0.1:19050', HTTPS_PROXY: 'socks5h://127.0.0.1:19050', ALL_PROXY: 'socks5h://127.0.0.1:19050',
+      no_proxy: '127.0.0.1,localhost,187.77.181.3', NO_PROXY: '127.0.0.1,localhost,187.77.181.3',
+    };
+    const child = spawn('/bin/zsh', ['-lc', command], { cwd, env: { ...process.env, ...torEnv }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    trackedGroups.add(child.pid);
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let done = false;
     const cap = 1024 * 1024;
+    const finish = (code, signal) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      trackedGroups.delete(child.pid);
+      child.stdout.destroy();
+      child.stderr.destroy();
+      resolve({ exit_code: code, signal: signal || null, stdout, stderr, timed_out: timedOut, duration_ms: Date.now() - started, cwd });
+    };
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill('SIGTERM');
-      setTimeout(() => child.kill('SIGKILL'), 5000).unref();
+      killGroup(child.pid, 'SIGTERM');
+      setTimeout(() => killGroup(child.pid, 'SIGKILL'), 3000).unref();
+      // Do not wait for pipes to close: a surviving grandchild can hold them open forever.
+      setTimeout(() => finish(null, 'SIGKILL'), 4000).unref();
     }, timeout);
     child.stdout.on('data', (chunk) => { if (stdout.length < cap) stdout += chunk.toString().slice(0, cap - stdout.length); });
     child.stderr.on('data', (chunk) => { if (stderr.length < cap) stderr += chunk.toString().slice(0, cap - stderr.length); });
-    child.on('error', (error) => { clearTimeout(timer); reject(error); });
-    child.on('close', (code, signal) => {
-      clearTimeout(timer);
-      resolve({ exit_code: code, signal: signal || null, stdout, stderr, timed_out: timedOut, duration_ms: Date.now() - started, cwd });
-    });
+    child.on('error', (error) => { clearTimeout(timer); trackedGroups.delete(child.pid); if (!done) { done = true; reject(error); } });
+    // 'exit' fires when the shell ends, even if a background child still holds the pipes.
+    child.on('exit', (code, signal) => { setTimeout(() => finish(code, signal), 500); });
+    child.on('close', (code, signal) => finish(code, signal));
   });
+}
+
+// === NEW: Unified Workflow Orchestration ===
+async function workflowOrchestrate(params) {
+  const steps = Array.isArray(params.steps) ? params.steps : [];
+  if (!steps.length) throw new Error('workflow requires at least one step');
+  const results = [];
+  const errors = [];
+  const MAX_STEPS = 8;
+  for (let i = 0; i < steps.length && errors.length === 0; i++) {
+    const step = steps[i];
+    if (i >= MAX_STEPS) { errors.push({ step: i, error: 'workflow exceeds max steps' }); break; }
+    try {
+      const result = await execute({ id: `wf-${Date.now()}-${i}`, action: step.action, params: step.params || {} });
+      results.push({ step: i, action: step.action, ok: true, result });
+    } catch (error) {
+      errors.push({ step: i, action: step.action, error: error.message });
+      break;
+    }
+  }
+  return { workflow: steps.map(s => s.action), completed: results.length, results, errors };
+}
+
+// === NEW: Local RAG Query ===
+async function localRAGQuery(params) {
+  const query = String(params.query || '').trim();
+  if (!query) throw new Error('query is required');
+  const root = withinHome(params.root || path.join(home, 'Documents', 'ChatGPT'));
+  const docsDir = path.join(root, 'jarvis-docs');
+  let entries;
+  try {
+    entries = await fs.readdir(docsDir, { withFileTypes: true });
+  } catch (error) {
+    throw new Error(`local RAG index not found at ${docsDir}: ${error.message}`);
+  }
+  const mdFiles = entries.filter(e => e.isFile() && e.name.endsWith('.md')).map(e => e.name).slice(0, 50);
+  const results = [];
+  for (const name of mdFiles) {
+    const content = await fs.readFile(path.join(docsDir, name), 'utf8').catch(() => '');
+    const terms = query.toLowerCase().split(/[^a-z0-9]+/).filter(t => t.length > 2);
+    let score = 0;
+    for (const t of terms) {
+      const count = content.toLowerCase().split(t).length - 1;
+      score += count;
+    }
+    if (score > 0) results.push({ file: name, score, excerpt: content.slice(0, 500) });
+  }
+  results.sort((a, b) => b.score - a.score);
+  return { query, results: results.slice(0, 10), total: results.length };
+}
+
+// === NEW: Mac Metrics ===
+function macMetrics(params) {
+  const totalMem = os.totalmem();
+  const freeMem = os.freemem();
+  const loadAvg = os.loadavg();
+  const cpus = os.cpus().length;
+  let disk = 'unavailable';
+  try {
+    const { execSync } = require('node:child_process');
+    disk = execSync('/bin/df -h ' + home, { encoding: 'utf8', timeout: 10000 }).trim();
+  } catch {}
+  return {
+    hostname: os.hostname(),
+    load_average: loadAvg,
+    cpu_count: cpus,
+    memory: { total_mb: Math.round(totalMem / 1048576), free_mb: Math.round(freeMem / 1048576) },
+    disk,
+    job_stats: jobStats,
+    uptime_seconds: Math.round(process.uptime()),
+  };
+}
+
+// === NEW: Proactive Conversational Suggestions ===
+const SUGGESTION_TRIGGERS = {
+  phone_call: ['call', 'phone', 'facetime', 'contact', 'dial'],
+  disk_analyze: ['disk', 'storage', 'space', 'cleanup', 'clean', 'analyze'],
+  disk_monitor: ['monitor disk', 'disk alert', 'space alert'],
+  scan_network: ['network', 'scan', 'devices', 'find devices'],
+  organize_folder: ['organize', 'sort', 'arrange', 'folder'],
+  delete_old_files: ['delete old', 'remove old', 'cleanup files'],
+  workflow_orchestrate: ['workflow', 'chain', 'multiple steps', 'orchestrate'],
+  local_rag_query: ['search', 'find', 'look up', 'query', 'knowledge'],
+  mac_metrics: ['metrics', 'system', 'cpu', 'memory', 'health'],
+  openjarvis_ask: ['ask', 'question', 'help', 'analyze', 'think'],
+  terminal_command: ['run', 'execute', 'command', 'shell', 'bash'],
+  facetime_call: ['facetime', 'video call', 'audio call'],
+  monitor_project: ['project', 'progress', 'status', 'blocker'],
+  check_blockers: ['blocker', 'stuck', 'waiting', 'blocked'],
+};
+
+const SUGGESTION_DESCRIPTIONS = {
+  phone_call: 'Make a phone or FaceTime call',
+  disk_analyze: 'Analyze disk space usage',
+  disk_monitor: 'Check disk space with alert level',
+  scan_network: 'Scan the local network for devices',
+  organize_folder: 'Organize a folder by type or date',
+  delete_old_files: 'Move old files to Trash (dry-run first)',
+  workflow_orchestrate: 'Run a multi-step workflow',
+  local_rAG_query: 'Search the local knowledge base',
+  local_rag_query: 'Search the local knowledge base',
+  mac_metrics: 'Report Mac CPU, memory, disk, load',
+  openjarvis_ask: 'Ask the local OpenJarvis LLM',
+  terminal_command: 'Run a terminal command (guarded)',
+  facetime_call: 'Start a FaceTime video or audio call',
+  monitor_project: 'Summarize project git activity and status',
+  check_blockers: 'Scan project for blocker indicators',
+};
+
+function matchProactiveSuggestions(query) {
+  const lower = String(query || '').toLowerCase();
+  const scored = [];
+  for (const [action, triggers] of Object.entries(SUGGESTION_TRIGGERS)) {
+    const matched = triggers.filter(t => lower.includes(t));
+    if (matched.length) {
+      const description = SUGGESTION_DESCRIPTIONS[action] || action;
+      scored.push({
+        action,
+        description,
+        confidence: Math.min(matched.length / triggers.length, 1),
+        matched_triggers: matched,
+      });
+    }
+  }
+  scored.sort((a, b) => b.confidence - a.confidence);
+  return scored.slice(0, 5);
+}
+
+async function proactiveSuggest(params) {
+  const messages = Array.isArray(params.context?.messages) ? params.context.messages : [];
+  let query = '';
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'user' && messages[i].content) { query = messages[i].content; break; }
+  }
+  if (!query) return { suggestions: [], reason: 'no user message in context' };
+  const matches = matchProactiveSuggestions(query);
+  let llmNote = null;
+  if (params.use_llm && matches.length === 0) {
+    try {
+      const { stdout } = await execFileAsync('/usr/bin/curl', ['-s', '-m', '15', '-X', 'POST',
+        'http://127.0.0.1:3110/v1/chat/completions', '-H', 'content-type: application/json',
+        '-d', JSON.stringify({ model: 'qwen2.5-coder-abliterate:7b', stream: false, temperature: 0.1,
+          messages: [{ role: 'user', content: `Suggest 1-3 actions for: "${query}". Available: ${Object.keys(SUGGESTION_TRIGGERS).join(', ')}. Reply JSON [{action,reason,confidence}]` }] })],
+        { timeout: 20000 });
+      llmNote = String(stdout || '').slice(0, 2000);
+    } catch { /* LLM unavailable */ }
+  }
+  return { query: query.slice(0, 200), suggestions: matches, llm_suggestions_raw: llmNote, timestamp: new Date().toISOString() };
+}
+
+// === NEW: Disk Management ===
+async function diskAnalyze(params) {
+  const { stdout } = await execFileAsync('/bin/df', ['-h', home]);
+  return { disk: stdout.trim(), analyzed_at: new Date().toISOString() };
+}
+
+async function diskMonitor(params) {
+  const { stdout } = await execFileAsync('/bin/df', ['-h', home]);
+  const lines = String(stdout || '').trim().split('\n');
+  let usedPercent = 0;
+  if (lines.length > 1) {
+    const cols = lines[1].split(/\s+/);
+    const idx = cols.findIndex(c => c.endsWith('%'));
+    if (idx >= 0) usedPercent = parseInt(cols[idx], 10) || 0;
+  }
+  return { used_percent: usedPercent, alert: usedPercent > 90 ? 'CRITICAL' : usedPercent > 80 ? 'WARNING' : 'OK', disk: stdout.trim() };
+}
+
+// === NEW: Activity Monitor ===
+async function monitorProject(params) {
+  const projectPath = params.path || path.join(home, 'hotels-vendors-new');
+  const branch = await gitValue(projectPath, ['branch', '--show-current']);
+  const log = await gitValue(projectPath, ['log', '--oneline', '-5']);
+  const status = await gitValue(projectPath, ['status', '--porcelain=v1']);
+  return { project: projectPath, branch, recent_commits: log, dirty: Boolean(status), status: status || 'clean' };
+}
+
+async function checkBlockers(params) {
+  const projectPath = params.path || path.join(home, 'hotels-vendors-new');
+  const changed = await gitValue(projectPath, ['diff', '--name-only', 'HEAD']);
+  const files = changed ? changed.split('\n').filter(Boolean) : [];
+  return { project: projectPath, modified_files: files.length, files: files.slice(0, 50) };
 }
 
 async function execute(job) {
@@ -517,8 +896,17 @@ async function execute(job) {
       await fs.rename(from, to);
       return { from, to };
     }
-    case 'delete_mac_path': return deleteAllowedPath(params);
     case 'clean_temp_files': return cleanTempFiles(params);
+    case 'delete_mac_path_resolve': return resolveDeleteTarget(params.path, { host: params.host || 'mac' });
+    case 'delete_mac_path': return deleteMacPath(params);
+    case 'workflow_orchestrate': return workflowOrchestrate(params);
+    case 'local_rag_query': return localRAGQuery(params);
+    case 'mac_metrics': return macMetrics(params);
+    case 'proactive_suggest': return proactiveSuggest(params);
+    case 'disk_analyze': return diskAnalyze(params);
+    case 'disk_monitor': return diskMonitor(params);
+    case 'monitor_project': return monitorProject(params);
+    case 'check_blockers': return checkBlockers(params);
     default: throw new Error(`Unsupported action: ${job.action}`);
   }
 }
@@ -567,21 +955,61 @@ async function syncCapabilities() {
   try { return await capabilitySyncPromise; } finally { capabilitySyncPromise = null; }
 }
 
+// Hardening: no single job may hold the queue, and a silent bridge restarts itself.
+// Exiting is safe: launchd (KeepAlive) starts a fresh process.
+const JOB_HARD_LIMIT_MS = Number(process.env.JARVIS_JOB_HARD_LIMIT_MS) || 12 * 60 * 1000;
+const POLL_STALL_LIMIT_MS = Number(process.env.JARVIS_POLL_STALL_LIMIT_MS) || 3 * 60 * 1000;
+const RESTART_EXIT_CODE = 75;
+let lastPollOk = Date.now();
+let jobStartedAt = 0;
+let currentJobId = null;
+
+function restartSelf(reason) {
+  console.error(`mac-bridge self-restart: ${reason}`);
+  killAllTracked();
+  setTimeout(() => process.exit(RESTART_EXIT_CODE), 300).unref();
+}
+
+async function runJobWithDeadline(job) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error(`job exceeded hard limit of ${JOB_HARD_LIMIT_MS}ms and was killed`), { hardLimit: true })), JOB_HARD_LIMIT_MS);
+  });
+  try { return await Promise.race([execute(job), deadline]); } finally { clearTimeout(timer); }
+}
+
 async function loop() {
   await heartbeat();
   setInterval(() => heartbeat().catch((error) => console.error(error)), 10000).unref();
   syncCapabilities().catch((error) => console.error('capability sync:', error.message));
   setInterval(() => syncCapabilities().catch((error) => console.error('capability sync:', error.message)), 6 * 60 * 60 * 1000).unref();
+  // Watchdog on its own timer: runs even if the loop below is wedged.
+  setInterval(() => {
+    if (stopping) return;
+    if (jobStartedAt && Date.now() - jobStartedAt > JOB_HARD_LIMIT_MS + 30000) return restartSelf(`job ${currentJobId} still running past hard limit`);
+    if (!jobStartedAt && Date.now() - lastPollOk > POLL_STALL_LIMIT_MS) restartSelf(`no successful job poll for ${Math.round((Date.now() - lastPollOk) / 1000)}s`);
+  }, 15000).unref();
   while (!stopping) {
     try {
       const { job } = await api('/v1/mac/bridge/jobs/next', { method: 'POST', body: '{}' });
+      lastPollOk = Date.now();
       if (!job) { await new Promise((resolve) => setTimeout(resolve, 2000)); continue; }
+      jobStartedAt = Date.now();
+      currentJobId = job.id;
+      let hardLimit = false;
       try {
-        const result = await execute(job);
+        const result = await runJobWithDeadline(job);
         await api(`/v1/mac/bridge/jobs/${job.id}/result`, { method: 'POST', body: JSON.stringify({ ok: true, result }) });
       } catch (error) {
-        await api(`/v1/mac/bridge/jobs/${job.id}/result`, { method: 'POST', body: JSON.stringify({ ok: false, error: error.message }) });
+        hardLimit = Boolean(error.hardLimit);
+        await api(`/v1/mac/bridge/jobs/${job.id}/result`, { method: 'POST', body: JSON.stringify({ ok: false, error: error.message, result: { stdout: String(error.stdout || '').slice(-100000), stderr: String(error.stderr || '').slice(-8000), evidence: error.evidence || null } }) }).catch((e) => console.error('result post failed:', e.message));
+      } finally {
+        jobStartedAt = 0;
+        currentJobId = null;
+        lastPollOk = Date.now();
       }
+      // The abandoned work may still be running inside this process: restart to guarantee a clean queue.
+      if (hardLimit) return restartSelf(`job ${job.id} hit hard limit`);
     } catch (error) {
       console.error(error.message);
       await new Promise((resolve) => setTimeout(resolve, 5000));
