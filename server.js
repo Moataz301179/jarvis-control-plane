@@ -24,6 +24,7 @@ import { listMcpServers, listMcpTools, callMcpTool } from './lib/mcp-bridge.js';
 import { mintEnrollCode, redeemEnrollCode, bridgeBundle } from './lib/mac-enroll.js';
 import { runShodanLookup, shodanStatus } from './lib/shodan-tools.js';
 import { validateAction, logRouterEvent, ensureRouterLogTable, resolveDeleteTarget, makeDeleteConfirmation, logRouterRow } from './lib/action-router.js';
+import { classifyTerminalCommand, terminalConfirmTarget } from './lib/terminal-intent.js';
 import { runShannonScan, shannonStatus } from './lib/shannon-tools.js';
 import { resolveSkillFromGitHub } from './lib/skill-source.js';
 import { toolCatalog, AUTO_APPROVAL_TOOLS } from './lib/tools.js';
@@ -3272,6 +3273,18 @@ async function createMacJob(body) {
     params.cwd = String(params.cwd || '').trim();
     const requestedTimeout = Number(params.timeout_ms);
     params.timeout_ms = Number.isFinite(requestedTimeout) && requestedTimeout > 0 ? Math.min(Math.max(requestedTimeout, 1000), 600000) : 120000;
+    const intent = classifyTerminalCommand(params.command);
+    const requestedTarget = String(params.confirm_target || '');
+    const requestedConfirm = params.confirmed === true;
+    if (intent.destructive) {
+      const rawTarget = intent.targets[0] || params.command;
+      const exact = terminalConfirmTarget(rawTarget);
+      if (!requestedConfirm || requestedTarget !== exact) {
+        await logRouterRow({ source: String(body.requested_by || 'jarvis'), tool: 'dispatch_mac_terminal', args_json: { command: params.command, cwd: params.cwd }, resolved_target: exact, decision: 'confirmation_required', reason: 'destructive terminal command (' + intent.rule + ') requires confirmed=true and confirm_target=' + exact }).catch(() => {});
+        throw Object.assign(new Error('Confirmation required for destructive terminal command. Re-issue with confirmed=true and confirm_target="' + exact + '".'), { statusCode: 428, confirmation_required: true, exact_target: exact, intent });
+      }
+    }
+    await logRouterRow({ source: String(body.requested_by || 'jarvis'), tool: 'dispatch_mac_terminal', args_json: { command: params.command, cwd: params.cwd }, resolved_target: intent.targets[0] ? terminalConfirmTarget(intent.targets[0]) : '', decision: intent.destructive ? 'allowed' : 'ok', reason: intent.destructive ? 'destructive terminal command confirmed (' + intent.rule + ')' : null }).catch(() => {});
   }
   const risk = macJobRisk(action, params);
   const preflight = await executionPreflight({ runtime: 'mac', project_code: String(params.project_code || body.project_code || 'STUDIO'), mac_actions: [action], request_id: body.request_id });
