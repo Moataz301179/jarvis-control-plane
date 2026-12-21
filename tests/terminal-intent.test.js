@@ -8,6 +8,7 @@ const destructive = [
   ['mv /Users/m/a /Users/m/b', 'mv', 'move', '/Users/m/a'],
   ['truncate -s 0 /Users/m/a.log', 'truncate', 'truncate', '/Users/m/a.log'],
   ['echo hi > /Users/m/a.txt', 'redirect_overwrite', 'overwrite', '/Users/m/a.txt'],
+  ['echo hi > /Users/m/Library/Caches/x', 'redirect_overwrite', 'overwrite', '/Users/m/Library/Caches/x'],
   ['chmod 777 /Users/m/a', 'chmod', 'chmod', '/Users/m/a'],
   ['chown root /Users/m/a', 'chown', 'chown', '/Users/m/a'],
   ['kill 1234', 'kill', 'kill', null],
@@ -28,7 +29,7 @@ for (const [command, rule, kind, target] of destructive) {
   });
 }
 
-const benign = ['sw_vers', 'ls -la /Users/m', 'git status --short', 'echo hello', 'uname -a; pmset -g batt', 'node scripts/prove.mjs', 'cat /Users/m/a.log'];
+const benign = ['echo x > /tmp/scratch.sh', 'sw_vers', 'ls -la /Users/m', 'git status --short', 'echo hello', 'uname -a; pmset -g batt', 'node scripts/prove.mjs', 'cat /Users/m/a.log'];
 for (const command of benign) {
   test('benign: ' + command, () => {
     const result = classifyTerminalCommand(command);
