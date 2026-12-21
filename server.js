@@ -23,6 +23,8 @@ import { listTopics as teachingList, getTopic as teachingGet, setProgress as tea
 import { listMcpServers, listMcpTools, callMcpTool } from './lib/mcp-bridge.js';
 import { mintEnrollCode, redeemEnrollCode, bridgeBundle } from './lib/mac-enroll.js';
 import { runShodanLookup, shodanStatus } from './lib/shodan-tools.js';
+import { validateAction, logRouterEvent, ensureRouterLogTable, resolveDeleteTarget, makeDeleteConfirmation, logRouterRow } from './lib/action-router.js';
+import { runShannonScan, shannonStatus } from './lib/shannon-tools.js';
 import { resolveSkillFromGitHub } from './lib/skill-source.js';
 import { toolCatalog, AUTO_APPROVAL_TOOLS } from './lib/tools.js';
 import { runBackupVerification, backupState, runBackupIfDue } from './lib/backup.js';
@@ -452,6 +454,7 @@ jarvisToolDefinitions.push({type:'function',function:{name:'get_mac_job',descrip
 jarvisToolDefinitions.push({type:'function',function:{name:'scan_mac_network',description:'Scan the private local network from the owner Mac and return discovered hosts. Private RFC1918 networks only.',parameters:{type:'object',properties:{subnet:{type:'string'}}}}});
 jarvisToolDefinitions.push({type:'function',function:{name:'organize_mac_folder',description:'Sort the files in a Mac folder into subfolders by type or by month. Moves files only; never deletes.',parameters:{type:'object',properties:{path:{type:'string'},mode:{type:'string',enum:['type','date']}},required:['path']}}});
 jarvisToolDefinitions.push({type:'function',function:{name:'delete_old_mac_files',description:'Move files older than N days from a Mac folder to Trash. Requires owner approval. Use dry_run first to preview.',parameters:{type:'object',properties:{path:{type:'string'},days:{type:'integer'},dry_run:{type:'boolean'}},required:['path']}}});
+jarvisToolDefinitions.push({type:'function',function:{name:'delete_mac_path',description:'Permanently delete one allowlisted Mac file or folder. First call returns confirmation_required with the exact resolved target. Re-issue with confirmed=true and confirm_target equal to that exact target. Everything outside the Mac cache/log/npm/pnpm/DerivedData allowlist and old Downloads .dmg/.zip is refused.',parameters:{type:'object',properties:{path:{type:'string'},host:{type:'string',enum:['mac']},confirmed:{type:'boolean'},confirm_target:{type:'string'}},required:['path']}}});
 jarvisToolDefinitions.push({type:'function',function:{name:'facetime_call',description:'Call the owner on FaceTime from the Mac, audio or video. Uses the saved default target unless one is provided.',parameters:{type:'object',properties:{target:{type:'string'},kind:{type:'string',enum:['audio','video','cellular']}}}}});
 jarvisToolDefinitions.push({type:'function',function:{name:'search_skills',description:'Search the skill catalog by task keywords. Returns matching skill slugs and descriptions. Use this when a task matches a known playbook.',parameters:{type:'object',properties:{query:{type:'string'}},required:['query']}}});
 jarvisToolDefinitions.push({type:'function',function:{name:'use_skill',description:'Load the full instructions for a skill by slug before performing a matching task. Follow the instructions and use the available tools.',parameters:{type:'object',properties:{slug:{type:'string'}},required:['slug']}}});
@@ -463,6 +466,11 @@ jarvisToolDefinitions.push({type:'function',function:{name:'mcp_servers',descrip
 jarvisToolDefinitions.push({type:'function',function:{name:'mcp_tools',description:'List the tools an MCP server exposes, with a one-line description of each. Starts the server, reads its tool list and stops it again.',parameters:{type:'object',properties:{server:{type:'string',description:'MCP server name from mcp_servers'}},required:['server']}}});
 jarvisToolDefinitions.push({type:'function',function:{name:'mcp_call',description:'Call one tool on a registered MCP server and return its real output. Security scans and other long jobs can run for minutes: pass timeout_ms when a call needs longer than the server default. Every call is audited.',parameters:{type:'object',properties:{server:{type:'string',description:'MCP server name from mcp_servers'},tool:{type:'string',description:'Tool name from mcp_tools'},arguments:{type:'object',description:'Arguments object exactly as that MCP tool defines them'},timeout_ms:{type:'integer',description:'Optional timeout in milliseconds, up to 600000'}},required:['server','tool']}}});
 jarvisToolDefinitions.push({type:'function',function:{name:'shodan_lookup',description:'Query Shodan for internet-exposed hosts. kind=ip returns the open ports, hostnames, tags and known CVEs for an address; kind=search runs a Shodan search query (needs the API key); kind=dns resolves hostnames (needs the API key). Without a key it answers ip lookups through Shodan\'s keyless endpoint.',parameters:{type:'object',properties:{kind:{type:'string',enum:['ip','search','dns'],description:'Lookup type, defaults to ip'},value:{type:'string',description:'An IP address, a Shodan search query, or comma-separated hostnames'}},required:['value']}}});
+
+jarvisToolDefinitions.push({type:'function',function:{name:'shodan_status',description:'Report Shodan key presence and supported modes. Never returns the key.',parameters:{type:'object',properties:{}}}});
+jarvisToolDefinitions.push({type:'function',function:{name:'shannon_scan',description:'Run Shannon security scanner against an owner-authorized target. Returns real stdout/stderr/exit status. Requires Shannon installed on the host (SHANNON_BIN or /opt/security/shannon).',parameters:{type:'object',properties:{target:{type:'string',description:'Owner-authorized domain or URL target'},mode:{type:'string',description:'Run mode, e.g. headless'},confirm_target:{type:'string',description:'Required only when a destructive confirmation is requested by policy'}},required:['target']}}});
+jarvisToolDefinitions.push({type:'function',function:{name:'read_file',description:'Read a local text file on the VPS from an allowed path (/tmp, the Jarvis worktree, or ~/Downloads). Refuses .env/key/secret/token/credential paths.',parameters:{type:'object',properties:{path:{type:'string'},max_bytes:{type:'integer'}},required:['path']}}});
+jarvisToolDefinitions.push({type:'function',function:{name:'open_url',description:'Fetch an http/https URL and return the real response body (truncated). For owner-authorized or public pages only.',parameters:{type:'object',properties:{url:{type:'string'},max_chars:{type:'integer'}},required:['url']}}});
 
 function error(res, err) {
   if (res.headersSent || res.writableEnded) {
@@ -1827,7 +1835,119 @@ async function listRepositories() {
 let activeConversationId = null;
 /* one recorded teaching result per owner message: the model may not grade its way up the ladder */
 const teachingConsumed = new Map();
-async function executeJarvisTool(name, input = {}) {
+
+function toolTargetSummary(name, input={}) {
+  const i=input||{};
+  const v = i.command || i.value || i.target || i.url || i.path || (i.server && i.tool ? `${i.server}.${i.tool}` : '') || i.uid || i.request_key || i.id || name || '';
+  return String(v).slice(0,500);
+}
+
+async function executeDeleteMacPath(name, input = {}, context = {}) {
+  const started = Date.now();
+  const rawPath = String(input.path || '').trim();
+  const host = String(input.host || 'mac');
+  const target = await resolveDeleteTarget(rawPath, { host });
+  if (!target.ok) {
+    await logRouterRow({ source:'chat', tool:name, args_json:input, resolved_target:rawPath, decision:'refused', reason:target.reason, job_id:null, exit_code:1, duration_ms:Date.now()-started });
+    return { ok:false, tool:name, refused:true, not_executed:true, error:target.reason, reason:target.reason };
+  }
+  const exactTarget = makeDeleteConfirmation({ host:target.host, resolvedTarget:target.resolved_target });
+  const confirmTarget = String(input.confirm_target || '');
+  const confirmed = input.confirmed === true;
+  if (!confirmed) {
+    await logRouterRow({ source:'chat', tool:name, args_json:input, resolved_target:exactTarget, decision:'confirmation_required', reason:'confirmation required; re-issue with confirmed=true and confirm_target equal to exact target', job_id:null, exit_code:null, duration_ms:Date.now()-started });
+    return {
+      ok:false,
+      tool:name,
+      not_executed:true,
+      confirmation_required:true,
+      host:target.host,
+      exact_target:exactTarget,
+      resolved_target:exactTarget,
+      error:`Confirmation required. Re-issue with confirmed=true and confirm_target="${exactTarget}".`,
+    };
+  }
+  if (confirmTarget !== exactTarget) {
+    await logRouterRow({ source:'chat', tool:name, args_json:input, resolved_target:exactTarget, decision:'refused', reason:'confirm_target mismatch', job_id:null, exit_code:1, duration_ms:Date.now()-started });
+    return { ok:false, tool:name, refused:true, not_executed:true, error:'confirm_target mismatch', reason:'confirm_target mismatch', exact_target:exactTarget };
+  }
+  const job = await createMacJob({ action:'delete_mac_path', params:{ path:target.resolved_target, host:target.host, confirmed:true, confirm_target:confirmTarget, project_code:input.project_code||'STUDIO' }, requested_by:'owner' });
+  const settled = await waitForMacJob(job.id, 120000);
+  const bridgeResult = settled?.result || {};
+  const completion = await logRouterRow({
+    source:'chat',
+    tool:name,
+    args_json:input,
+    resolved_target:exactTarget,
+    decision: settled?.status === 'succeeded' ? 'allowed' : 'refused',
+    reason: settled?.error || null,
+    job_id:String(job.id),
+    exit_code:bridgeResult.exit_code ?? null,
+    output_excerpt:JSON.stringify(bridgeResult).slice(0,1000),
+    duration_ms:Date.now()-started,
+    bytes_freed:bridgeResult.bytes_freed ?? null,
+  });
+  return {
+    ok:settled?.status === 'succeeded',
+    tool:name,
+    duration_ms:Date.now()-started,
+    result:{
+      id:job.id,
+      status:settled?.status||'pending',
+      host:target.host,
+      resolved_target:bridgeResult.resolved_target||target.resolved_target,
+      exact_target:exactTarget,
+      removed_paths:bridgeResult.removed_paths||[],
+      bytes_freed:completion?.bytes_freed ?? bridgeResult.bytes_freed ?? null,
+      exit_code:bridgeResult.exit_code ?? null,
+      error:settled?.error||null,
+    },
+  };
+}
+
+async function executeJarvisTool(name, input = {}, context = {}) {
+  if (name === 'delete_mac_path') return executeDeleteMacPath(name, input, context);
+  const requestId = String(context.request_id || context.requestId || context.message_id || `tool-${Date.now().toString(36)}-${Math.random().toString(16).slice(2,8)}`);
+  const inputSummary = String(context.input_summary || context.message || toolTargetSummary(name,input)).slice(0,2000);
+  const validation = validateAction(name, input);
+  const matchedAction = validation.ok ? validation.action : name;
+  const extractedFields = validation.ok ? validation.fields : (input && typeof input==='object' ? input : {});
+  const host = validation.ok ? validation.host : (/mac/i.test(name) ? 'mac' : 'vps');
+  const destructive = validation.ok ? Boolean(validation.destructive) : false;
+
+  if (!validation.ok) {
+    await logRouterEvent({ request_id: requestId, input_summary: inputSummary, matched_action: matchedAction, extracted_fields: extractedFields, host, job_id: null, started_at: new Date().toISOString(), exit_status: 'refused', output_ref: null, refusal_reason: validation.refusal_reason });
+    return { ok:false, tool:name, refused:true, not_executed:true, matched_action: matchedAction, host, error:`Refused: ${validation.refusal_reason}`, refusal_reason: validation.refusal_reason };
+  }
+
+  if (destructive) {
+    const expected = String(extractedFields.command || extractedFields.path || extractedFields.target || '').trim();
+    const confirmed = String(input.confirm_target || input.confirmed_target || '').trim();
+    const confirmedFlag = input.confirmed === true;
+    if (!(confirmedFlag && confirmed && confirmed === expected)) {
+      const reason = `destructive action requires explicit confirmation naming exact target; set confirmed=true and confirm_target to exact target`;
+      await logRouterEvent({ request_id: requestId, input_summary: inputSummary, matched_action: matchedAction, extracted_fields: extractedFields, host, job_id: null, started_at: new Date().toISOString(), exit_status: 'confirmation_required', output_ref: null, refusal_reason: reason });
+      return { ok:false, tool:name, refused:true, not_executed:true, confirmation_required:true, matched_action: matchedAction, host, exact_target: expected, error:`Confirmation required for destructive action on exact target "${expected}". Re-run with confirmed=true and confirm_target="${expected}".`, refusal_reason: reason };
+    }
+    extractedFields.confirmed_target = confirmed;
+  }
+
+  const startedAt = new Date().toISOString();
+  let result;
+  try {
+    result = await executeJarvisToolInner(name, input, { ...context, request_id: requestId, input_summary: inputSummary, matched_action: matchedAction, extracted_fields: extractedFields, host });
+  } catch (error) {
+    await logRouterEvent({ request_id: requestId, input_summary: inputSummary, matched_action: matchedAction, extracted_fields: extractedFields, host, job_id: null, started_at: startedAt, exit_status: 'error', output_ref: null, refusal_reason: String(error?.message||error).slice(0,1000) }).catch(()=>{});
+    return { ok:false, tool:name, error:String(error?.message||error), matched_action: matchedAction, host };
+  }
+  const jobId = result?.result?.id || result?.result?.job_id || result?.job?.id || null;
+  const exitStatus = result?.ok === true ? 'ok' : (result?.refused ? 'refused' : (result?.confirmation_required ? 'confirmation_required' : 'error'));
+  const outputRef = result?.result?.output_ref || result?.result?.context_mode_source || (jobId ? `mac_job:${jobId}` : null);
+  await logRouterEvent({ request_id: requestId, input_summary: inputSummary, matched_action: matchedAction, extracted_fields: extractedFields, host, job_id: jobId==null?null:String(jobId), started_at: startedAt, exit_status: String(exitStatus), output_ref: outputRef, refusal_reason: result?.error || result?.refusal_reason || null }).catch(()=>{});
+  if (result && typeof result === 'object') { result.matched_action = matchedAction; result.host = host; result.request_id = requestId; }
+  return result;
+}
+async function executeJarvisToolInner(name, input = {}, context = {}) {
   if (name === 'dispatch_mission') return {ok:true,result:await dispatchMissionPlan(input,'jarvis')};
   if (name === 'get_mission_status') return {ok:true,result:(await query('SELECT * FROM mission_runs WHERE request_key=$1',[input.request_key])).rows[0]||null};
   if (name === 'teaching_topic') {
@@ -2433,9 +2553,9 @@ You also have a public GitHub repository installer and project shared-memory too
   const teachingTurn = /\b(teach|learn|lesson|explain|pentest|penetration|osint|spoof\w*|keylog\w*|wizard|checkpoint|step\s*\d)\b/i.test(message);
   /* a Mac request must not be answered with a VPS command: on a small model the
      tool choice is too important to leave to chance, so the set is narrowed. */
-  const macTurn = /\b(mac|macos|macbook|laptop|sw_vers|bridge|finder|launchd)\b/i.test(message);
+  const macTurn = /\b(mac|macos|macbook|laptop|sw_vers|bridge|finder|launchd|delete|remove|trash|cache)\b/i.test(message);
   const localToolNames = new Set(macTurn
-    ? ['dispatch_mac_terminal', 'get_mac_job']
+    ? ['delete_mac_path', 'dispatch_mac_terminal', 'get_mac_job']
     : teachingTurn
       ? ['teaching_topic', 'teaching_progress', 'run_shell', 'linux_tool']
       : ['run_shell', 'linux_tool', 'dispatch_mac_terminal', 'get_mission_status', 'dispatch_mission', 'rea_analyze']);
@@ -2673,13 +2793,22 @@ async function chat(body) {
       };
     }
   }
+  const deleteEvidence = (reply.toolEvidence || []).find((entry) => entry.tool === 'delete_mac_path') || null;
+  const deleteCard = deleteEvidence ? {
+    confirmation_required: Boolean(deleteEvidence.confirmation_required || deleteEvidence.result?.confirmation_required),
+    exact_target: deleteEvidence.exact_target || deleteEvidence.result?.exact_target || null,
+    completed: deleteEvidence.result?.status === 'succeeded' && !deleteEvidence.confirmation_required,
+    job_id: deleteEvidence.result?.id ?? null,
+    bytes_freed: deleteEvidence.result?.bytes_freed ?? null,
+    error: deleteEvidence.error || deleteEvidence.result?.error || null,
+  } : null;
   const saved = await query('INSERT INTO chat_messages (conversation_id,role,content,provider_used) VALUES ($1,$2,$3,$4) RETURNING *', [conversation.id, 'assistant', reply.content, reply.providerUsed]);
   maybeSummarizeConversation(conversation.id).catch(() => null);
   await query('UPDATE conversations SET provider=$2,model=$3,updated_at=now() WHERE id=$1', [conversation.id, missionRoute.provider, missionRoute.model]);
   const browserSources = (reply.toolEvidence || []).map((entry) => ({ tool: entry.tool, ok: entry.ok, url: entry.result?.url || entry.result?.search_url || entry.result?.repository_url || null, path: entry.result?.workspace_path || null })).slice(0, 8);
   await query('INSERT INTO audit_events (actor,action,entity_type,entity_id,detail) VALUES ($1,$2,$3,$4,$5)', ['owner', 'chat.replied', 'conversation', conversation.id, { provider: reply.providerUsed, image: Boolean(image), browserSources }]);
   await recordTrace('chat.completed', { entityType: 'conversation', entityId: conversation.id, detail: { providerUsed: reply.providerUsed, browserSources } });
-  return { conversationId: conversation.id, message: saved.rows[0], providerUsed: reply.providerUsed, browserSources, route: { profile: missionRoute.profile, provider: missionRoute.provider, model: missionRoute.model, source: missionRoute.source } };
+  return { conversationId: conversation.id, message: saved.rows[0], providerUsed: reply.providerUsed, browserSources, deleteCard, route: { profile: missionRoute.profile, provider: missionRoute.provider, model: missionRoute.model, source: missionRoute.source } };
 }
 
 async function studioDashboard() {
@@ -3109,6 +3238,7 @@ const MAC_ACTIONS = {
   scan_network: { risk: 'review', description: 'Scan the private local network for hosts' },
   organize_folder: { risk: 'review', description: 'Sort files in a Mac folder into type or date subfolders' },
   delete_old_files: { risk: 'danger', description: 'Move old files from a Mac folder to Trash' },
+  delete_mac_path: { risk: 'danger', description: 'Permanently delete one allowlisted Mac path after exact-target confirmation' },
   facetime_call: { risk: 'review', description: 'Call the owner on FaceTime from the Mac' },
   // Removed by the owner's card-safety rule: no agentic path may open a browser profile.
   // Removed by the owner's card-safety rule: no agentic path may verify or drive a browser session.
@@ -4287,6 +4417,31 @@ async function handle(req, res) {
      The local model spends most of its time in prompt processing, so the first
      token time is reported explicitly and the client shows it. Non-local routes
      answer with a fallback event and the page uses the ordinary endpoint. */
+  if (req.method === 'POST' && url.pathname === '/v1/delete-mac-path') {
+    await requirePermission(req, 'mission:write');
+    req.body = await readJson(req);
+    const execution = await executeDeleteMacPath('delete_mac_path', req.body || {}, { request_id: crypto.randomUUID() });
+    return sendJson(res, 200, execution);
+  }
+  if (req.method === 'GET' && url.pathname === '/v1/router-log') {
+    await requirePermission(req, 'read');
+    await ensureRouterLogTable();
+    const clauses = ['1=1'];
+    const params = [];
+    const add = (column, value) => {
+      if (value === undefined || value === null || value === '') return;
+      params.push(String(value));
+      clauses.push(`${column}=$${params.length}`);
+    };
+    add('tool', url.searchParams.get('tool'));
+    add('decision', url.searchParams.get('decision'));
+    add('job_id', url.searchParams.get('job_id'));
+    add('source', url.searchParams.get('source'));
+    const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 20, 1), 100);
+    params.push(limit);
+    const rows = await query(`SELECT id,ts,source,tool,args_json,resolved_target,decision,reason,job_id,exit_code,output_excerpt,duration_ms,bytes_freed FROM router_log WHERE ${clauses.join(' AND ')} ORDER BY ts DESC LIMIT $${params.length}`, params);
+    return sendJson(res, 200, { rows: rows.rows });
+  }
   if (req.method === 'POST' && url.pathname === '/v1/chat/stream') {
     await requirePermission(req, 'read');
     req.body = (await readJson(req)) || {};
@@ -4482,6 +4637,7 @@ async function handle(req, res) {
           const toolInput = parseToolArguments(call.function && call.function.arguments);
           emit({ event: 'tool', name: toolName, input: toolInput });
           const execution = await executeJarvisTool(toolName, toolInput);
+          emit({ event: 'tool_result', name: toolName, input: toolInput, result: execution });
           await recordTrace('tool.executed', { entityType: 'tool', entityId: toolName, detail: { ok: execution.ok, input: toolInput, result: execution.result || null, error: execution.error || null } });
           streamMessages.push({ role: 'tool', content: JSON.stringify(execution).slice(0, 8000) });
         }

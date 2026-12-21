@@ -1,6 +1,6 @@
 if (window.location.protocol === 'file:') window.location.replace('http://127.0.0.1:13100/');
   const isIOSDevice=/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
-const state = { character: { kind: 'builtin' }, characters: [], status: null, data: null, settings: null, ollamaStatus: null, telegramStatus: null, nousStatus: null, agentRingStatus: null, githubStatus: null, repositories: [], ventureRepositories: [], capabilityAudit: null, hermesState: null, memoryEntries: [], approvals: [], accountConnections: [], factory: {catalog:null,agents:[],runs:[],schedules:[],handoffs:[]}, selectedAgent: null, selectedProject: null, conversationId: null, chatMessages: [], imageData: null, imageName: null, muted: false, micMuted: false, listening: false, elevenStatus: null, voiceSession: null, voiceAudio: null, voiceAudioUrl: null, voiceAudioContext: null, voiceAudioSource: null, audioMeterFrame: null, wakeArmed: false, wakeStarting: false, wakeRecognition: null, wakeRestartTimer: null, rearmAfterVoice: false, autoWake: false, voiceLoop: false };
+const state = { character: { kind: 'builtin' }, characters: [], status: null, data: null, settings: null, ollamaStatus: null, telegramStatus: null, nousStatus: null, agentRingStatus: null, githubStatus: null, repositories: [], ventureRepositories: [], capabilityAudit: null, hermesState: null, memoryEntries: [], approvals: [], accountConnections: [], factory: {catalog:null,agents:[],runs:[],schedules:[],handoffs:[]}, selectedAgent: null, selectedProject: null, conversationId: null, chatMessages: [], deleteCard: null, imageData: null, imageName: null, muted: false, micMuted: false, listening: false, elevenStatus: null, voiceSession: null, voiceAudio: null, voiceAudioUrl: null, voiceAudioContext: null, voiceAudioSource: null, audioMeterFrame: null, wakeArmed: false, wakeStarting: false, wakeRecognition: null, wakeRestartTimer: null, rearmAfterVoice: false, autoWake: false, voiceLoop: false };
 const $ = (selector) => document.querySelector(selector);
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[char]));
 const titleCase = (value) => String(value || '').replaceAll('_', ' ').replace(/\b\w/g, (char) => char.toUpperCase());
@@ -751,7 +751,30 @@ $('#modelMessage').textContent=`${visible.length} of ${data.models.length} model
 const chosen=data.models.find(m=>`${m.provider}::${m.id}`===selected);$('#modelCostHint').textContent=chosen?(chosen.free?'FREE':chosen.cost_per_million?`$${chosen.cost_per_million.prompt.toFixed(3)}/1M`:''):'';
 }catch(e){$('#modelMessage').textContent=e.message.toUpperCase();}}
 
-function renderChat(){const node=$('#chatMessages');node.innerHTML=state.chatMessages.length?state.chatMessages.map(m=>`<div class="chat-message ${esc(m.role)}"><span>${esc(m.content)}</span><small>${esc(m.role)} · ${formatTime(m.created_at)}${m.provider_used?` · ${esc(m.provider_used)}`:''}</small></div>`).join(''):'<div class="chat-empty">Ask JARVIS about an agent, project, blocker or next action.</div>';node.scrollTop=node.scrollHeight;}
+function deleteCardHtml(card){
+  if(!card) return '';
+  if(card.confirmation_required) return `<div class="chat-message delete-card" data-delete-exact="${esc(card.exact_target||'')}"><span>Destructive delete needs confirmation<br><strong>${esc(card.exact_target||'')}</strong></span><button type="button" data-confirm-delete>CONFIRM DELETE</button></div>`;
+  if(card.completed) return `<div class="chat-message delete-card completed"><span>Deleted ${esc(card.bytes_freed==null?'an unknown number of':card.bytes_freed)} bytes${card.job_id?` · job ${esc(card.job_id)}`:''}.</span></div>`;
+  return `<div class="chat-message delete-card"><span>${esc(card.error||'Delete was refused; nothing was executed.')}</span></div>`;
+}
+function wireDeleteCard(){
+  const box=$('#chatMessages'); if(!box||box.dataset.deleteWired==='1') return;
+  box.dataset.deleteWired='1';
+  box.addEventListener('click',async(event)=>{
+    const button=event.target.closest('[data-confirm-delete]'); if(!button) return;
+    const exact=button.closest('[data-delete-exact]')?.dataset.deleteExact||'';
+    const path=exact.startsWith('mac:')?exact.slice(4):exact;
+    button.disabled=true; button.textContent='CONFIRMING…';
+    try{
+      const execution=await api('/v1/delete-mac-path',{method:'POST',body:JSON.stringify({path,host:'mac',confirmed:true,confirm_target:exact})});
+      const jobId=execution.result?.id||'';
+      const log=await api(`/v1/router-log?tool=delete_mac_path&decision=allowed&job_id=${encodeURIComponent(jobId)}&limit=1`);
+      state.deleteCard={completed:execution.ok===true,job_id:jobId,bytes_freed:log.rows?.[0]?.bytes_freed??execution.result?.bytes_freed??null,error:execution.ok?'':(execution.error||'Delete failed.')};
+    }catch(e){ state.deleteCard={completed:false,error:e.message}; }
+    renderChat();
+  });
+}
+function renderChat(){const node=$('#chatMessages');node.innerHTML=(state.chatMessages.length?state.chatMessages.map(m=>`<div class="chat-message ${esc(m.role)}"><span>${esc(m.content)}</span><small>${esc(m.role)} · ${formatTime(m.created_at)}${m.provider_used?` · ${esc(m.provider_used)}`:''}</small></div>`).join(''):'<div class="chat-empty">Ask JARVIS about an agent, project, blocker or next action.</div>')+deleteCardHtml(state.deleteCard);wireDeleteCard();node.scrollTop=node.scrollHeight;}
 function renderHologramState(){const last=[...state.chatMessages].reverse().find(m=>m.role==='assistant');updateHologram(last?.content||'');}
 function updateHologram(text){
   const overlay=document.getElementById('hologramOverlay'); if(!overlay) return;
@@ -994,7 +1017,7 @@ async function sendChat(){const input=$('#chatInput'),message=input.value.trim()
   try{state.chatMessages.push({role:'user',content:message||'Analyze the attached image.',created_at:new Date().toISOString()});input.value='';renderChat();}catch(e){}
   /* the reply is spoken seconds later: open the audio context inside this click, not after the await */
   try{const ctx=ensureAudioContext();if(ctx&&ctx.state==='suspended'){ctx.resume().catch(()=>{});}}catch(e){}
-  state.chatMessages.push({role:'assistant',content:'JARVIS is processing…',created_at:new Date().toISOString()});renderChat();document.body.classList.add('jarvis-thinking');input.disabled=true;try{const result=await window.__streamChat({conversation_id:state.conversationId,message:message||'Analyze the attached image.',image_data_url:state.imageData,image_name:state.imageName});state.conversationId=result.conversationId;input.value='';clearImage();await loadChat();loadSessions();$('#chatProvider').textContent=result.providerUsed.toUpperCase();document.body.classList.remove('jarvis-thinking');updateHologram(result.message.content);speak(result.message.content);}catch(e){document.body.classList.remove('jarvis-thinking');state.chatMessages=state.chatMessages.filter(m=>!m.content.includes('processing'));state.chatMessages.push({role:'assistant',content:`Request failed: ${e.message}`,created_at:new Date().toISOString()});renderChat();}finally{input.disabled=false;input.focus();state.sending=false;}}
+  state.deleteCard=null;state.chatMessages.push({role:'assistant',content:'JARVIS is processing…',created_at:new Date().toISOString()});renderChat();document.body.classList.add('jarvis-thinking');input.disabled=true;try{const result=await window.__streamChat({conversation_id:state.conversationId,message:message||'Analyze the attached image.',image_data_url:state.imageData,image_name:state.imageName});state.conversationId=result.conversationId;input.value='';clearImage();await loadChat();loadSessions();$('#chatProvider').textContent=result.providerUsed.toUpperCase();document.body.classList.remove('jarvis-thinking');updateHologram(result.message.content);speak(result.message.content);}catch(e){document.body.classList.remove('jarvis-thinking');state.chatMessages=state.chatMessages.filter(m=>!m.content.includes('processing'));state.chatMessages.push({role:'assistant',content:`Request failed: ${e.message}`,created_at:new Date().toISOString()});renderChat();}finally{input.disabled=false;input.focus();state.sending=false;}}
 function setListening(value){state.listening=value;$('#micButton').setAttribute('aria-pressed',String(value));document.body.classList.toggle('jarvis-listening',value);renderSoundState();}
 function stopWakeWord(clearIntent=true){
   clearTimeout(state.wakeRestartTimer);state.wakeRestartTimer=null;state.wakeArmed=false;
@@ -1220,10 +1243,14 @@ window.__streamChat = async function (body) {
       body: JSON.stringify(body)
     });
   } catch (e) {
-    return api('/v1/chat', { method: 'POST', body: JSON.stringify(body) });
+    const result = await api('/v1/chat', { method: 'POST', body: JSON.stringify(body) });
+    if (result.deleteCard) state.deleteCard = result.deleteCard;
+    return result;
   }
   if (!response.ok || !response.body || !(response.headers.get('content-type') || '').includes('text/event-stream')) {
-    return api('/v1/chat', { method: 'POST', body: JSON.stringify(body) });
+    const result = await api('/v1/chat', { method: 'POST', body: JSON.stringify(body) });
+    if (result.deleteCard) state.deleteCard = result.deleteCard;
+    return result;
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -1252,6 +1279,13 @@ window.__streamChat = async function (body) {
         if (status) status.textContent = 'STREAMING · FIRST TOKEN ' + (evt.ms / 1000).toFixed(1) + 'S';
       }
       if (evt.event === 'tool' && status) status.textContent = 'RUNNING ' + String(evt.name || 'tool').toUpperCase();
+      if (evt.event === 'tool_result' && evt.name === 'delete_mac_path') {
+        const r = evt.result || {};
+        if (r.confirmation_required) state.deleteCard = { confirmation_required:true, exact_target:r.exact_target || r.resolved_target || '' };
+        else if (r.result) state.deleteCard = { completed:r.ok === true, job_id:r.result.id ?? null, bytes_freed:r.result.bytes_freed ?? null, error:r.result.error || null };
+        else state.deleteCard = null;
+        renderChat();
+      }
       if (evt.event === 'delta') {
         text += evt.text || '';
         const now = Date.now();
@@ -1268,7 +1302,9 @@ window.__streamChat = async function (body) {
   if (fallback || !text.trim()) {
     /* the stream already opened a conversation; reuse it instead of creating an empty twin */
     if (conversationId) body.conversation_id = conversationId;
-    return api('/v1/chat', { method: 'POST', body: JSON.stringify(body) });
+    const result = await api('/v1/chat', { method: 'POST', body: JSON.stringify(body) });
+    if (result.deleteCard) state.deleteCard = result.deleteCard;
+    return result;
   }
   if (status) status.textContent = 'TEXT · IMAGE · VOICE';
   return { conversationId, providerUsed, message: { content: text } };

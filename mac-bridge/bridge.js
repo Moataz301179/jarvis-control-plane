@@ -1,6 +1,7 @@
 import { installProcessGuards } from '../lib/process-guard.js';
 installProcessGuards('mac-bridge');
 import { terminalCommandViolation, resolveTerminalCwd } from '../lib/terminal-guard.js';
+import { resolveDeleteTarget, deleteAllowedTarget, makeDeleteConfirmation } from './lib/delete-target.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -33,7 +34,7 @@ const token = process.env.JARVIS_MAC_BRIDGE_TOKEN;
 const baseUrl = process.env.JARVIS_BASE_URL || 'http://127.0.0.1:13100';
 if (!token) throw new Error('JARVIS_MAC_BRIDGE_TOKEN is required');
 
-const capabilities = ['open_terminal','list_files','disk_inventory','create_folder','arrange_photos','move_files','clean_temp_files','trash_file','cursor_status','cursor_open','cursor_agent','codex_agent','claude_agent','openjarvis_ask','terminal_command','scan_network','organize_folder','delete_old_files','facetime_call','remote_desktop_device','browser_profile_login','browser_profile_probe'];
+const capabilities = ['open_terminal','list_files','disk_inventory','create_folder','arrange_photos','move_files','clean_temp_files','trash_file','cursor_status','cursor_open','cursor_agent','codex_agent','claude_agent','openjarvis_ask','terminal_command','scan_network','organize_folder','delete_old_files','delete_mac_path','facetime_call','remote_desktop_device','browser_profile_login','browser_profile_probe'];
 let stopping = false;
 
 function withinHome(target) {
@@ -371,6 +372,23 @@ async function organizeFolder(params) {
   return { folder: target, mode, moved, sample };
 }
 
+async function deleteAllowedPath(params) {
+  const target = await resolveDeleteTarget(params.path, { host: params.host || 'mac' });
+  if (!target.ok) throw new Error(target.reason);
+  const expected = makeDeleteConfirmation({ host: 'mac', resolvedTarget: target.resolved_target });
+  if (params.confirmed !== true) throw new Error('confirmation_required');
+  if (String(params.confirm_target || '') !== expected) throw new Error('confirm_target mismatch');
+  const deleted = await deleteAllowedTarget(target.resolved_target);
+  return {
+    ok: deleted.ok,
+    host: 'mac',
+    resolved_target: target.resolved_target,
+    removed_paths: deleted.removed_paths,
+    bytes_freed: deleted.bytes_freed,
+    exit_code: deleted.exit_code,
+  };
+}
+
 async function deleteOldFiles(params) {
   if (!params.path) throw new Error('path is required');
   const target = withinHome(params.path);
@@ -499,6 +517,7 @@ async function execute(job) {
       await fs.rename(from, to);
       return { from, to };
     }
+    case 'delete_mac_path': return deleteAllowedPath(params);
     case 'clean_temp_files': return cleanTempFiles(params);
     default: throw new Error(`Unsupported action: ${job.action}`);
   }
